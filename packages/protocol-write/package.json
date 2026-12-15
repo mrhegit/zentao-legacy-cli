@@ -1,0 +1,13 @@
+{
+  "name": "@ztcli/protocol-write",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@ztcli/domain": "workspace:*",
+    "@ztcli/security": "workspace:*",
+    "@ztcli/protocol-read": "workspace:*",
+    "zod": "^4.6.0"
+  }
+}
