@@ -1,0 +1,8 @@
+<h2>示例标题</h2>
+<script>不应输出</script><style>不应输出</style>
+<p><a href="jAvAsCrIpT:demo()" onclick="不应输出">仅保留链接文字</a></p>
+<table class="a"><tr><th>编号</th><th>内容</th></tr><tr><td>1</td><td>A|B</td></tr></table>
+<table onclick="不应输出" style="不应输出"><tr><td rowspan="2">甲</td><td colspan="2"><div>乙</div><span>丙</span></td></tr>
+<tr><td width="300"><a href="vbscript:test">丁</a></td><td bgcolor="red">戊<br>己</td></tr></table>
+<img alt="示例图" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">
+<img src="https://zentao.example.invalid/file-read-1001.png">

@@ -1,0 +1,16 @@
+or {
+  `fetch($args)` as $call where {
+    not $call <: `fetch(policy.allowed_host + "/user-login.json", { ...options, method: "POST", body: new URLSearchParams({ account, password }) })`,
+    not $call <: `fetch(origin + path, { ...options, headers: { Cookie: "zentaosid=" + this.sid } })`,
+    register_diagnostic(span=$call, message="只读依赖链仅允许认证接口和统一只读传输。", severity="error")
+  },
+  `$obj.fetch($args)` as $member where {
+    register_diagnostic(span=$member, message="只读依赖链禁止通过成员表达式绕过受控 fetch 传输。", severity="error")
+  },
+  `$obj["fetch"]($args)` as $computed where {
+    register_diagnostic(span=$computed, message="只读依赖链禁止通过动态属性索引绕过受控 fetch 传输。", severity="error")
+  },
+  `process.getBuiltinModule($args)` as $builtin where {
+    register_diagnostic(span=$builtin, message="只读依赖链禁止通过 process.getBuiltinModule 动态加载内建模块。", severity="error")
+  }
+}

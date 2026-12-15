@@ -1,0 +1,15 @@
+<form id="search"><input name="q"></form>
+<form id="ajaxForm" action="https://zentao.example.invalid">
+  <input type="hidden" name="uid" value="placeholder-uid">
+  <input type="hidden" name="token" value="placeholder-token">
+  <input type="hidden" name="lastEditedDate" value="2026-01-01">
+  <input type="hidden" name="version" value="2">
+  <label for="custom" class="required">自定义</label>
+  <input id="custom" name="customField" value="占位">
+  <select name="resolution" required>
+    <option value="fixed" selected>已解决</option>
+    <option value="duplicate">重复</option>
+    <option value="blocked" disabled>不可选</option>
+  </select>
+  <textarea name="work[]">示例</textarea>
+</form>

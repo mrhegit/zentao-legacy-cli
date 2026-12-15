@@ -1,0 +1,4 @@
+{
+  "status": "success",
+  "data": "{\"task\":{\"id\":\"1001\",\"name\":\"测试任务\",\"project\":\"11\",\"product\":8,\"module\":2,\"assignedTo\":\"u1\",\"openedBy\":\"u2\",\"deadline\":\"0000-00-00\",\"story\":\"1002\",\"storyVersion\":\"2\",\"consumed\":\"0.5\",\"left\":1,\"estimate\":\"1.5\",\"deleted\":\"0\",\"desc\":\"<p>说明</p>\",\"files\":{\"5\":{\"title\":\"占位图\",\"size\":\"234\",\"extension\":\"png\"}}},\"users\":{\"u1\":\"用户甲\",\"u2\":{\"realname\":\"用户乙\"},\"u3\":\"未引用名称\"},\"projects\":{\"11\":\"测试项目\"},\"products\":{\"8\":\"测试产品\"},\"modules\":{\"2\":\"测试模块\"},\"actions\":{\"17\":{\"actor\":\"u1\",\"action\":\"opened\",\"date\":\"2026-01-01\"},\"18\":{\"actor\":\"u2\",\"action\":\"edited\",\"comment\":\"<p>备注占位</p>\",\"date\":\"2026-01-02\",\"history\":[{\"field\":\"status\",\"old\":\"wait\",\"new\":\"doing\"}]}},\"efforts\":[{\"id\":4,\"account\":\"u1\",\"consumed\":\"0.5\",\"work\":\"占位记录\"}]}"
+}
