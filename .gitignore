@@ -6,13 +6,18 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
+apps/ztcli-read/skills/
+apps/ztcli-read/README.md
+apps/ztcli-read/LICENSE
+apps/ztcli-write/README.md
+apps/ztcli-write/LICENSE
 
 # Test & coverage
 coverage/
 .vitest/
 
 # Local cache & ztcli runtime artifacts
-.zt-cache/
+.zt-cache
 .cache/
 tmp/
 temp/

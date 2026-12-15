@@ -1,0 +1,12 @@
+{
+  "name": "@ztcli/security",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@ztcli/domain": "workspace:*",
+    "zod": "^4.6.0",
+    "@napi-rs/keyring": "^2.1.3"
+  }
+}

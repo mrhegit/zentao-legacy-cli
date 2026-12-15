@@ -1,0 +1,53 @@
+{
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "includes": ["**", "!!**/dist", "!!**/node_modules", "!!**/.cache", "!!**/pnpm-lock.yaml"]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["skills/**/SKILL.md"],
+      "formatter": { "enabled": false }
+    },
+    {
+      "includes": [
+        "apps/ztcli-read/**",
+        "packages/domain/**",
+        "packages/cli-shared/**",
+        "packages/protocol-read/**",
+        "packages/security/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@ztcli/protocol-write": "只读依赖链禁止业务写协议",
+                  "node:http": "只读依赖必须通过受控协议客户端",
+                  "node:https": "只读依赖必须通过受控协议客户端"
+                }
+              }
+            }
+          }
+        }
+      },
+      "plugins": ["./scripts/read-transport.grit"]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "name": "zentao-legacy-cli",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @mrhegit/ztcli-read build && pnpm --filter @mrhegit/ztcli-write build",
+    "test": "pnpm build && vitest run",
+    "verify:read": "node scripts/verify-read-isolation.mjs"
+  },
+  "devDependencies": {
+    "@ztcli/domain": "workspace:*",
+    "@ztcli/security": "workspace:*",
+    "@ztcli/protocol-read": "workspace:*",
+    "@ztcli/protocol-write": "workspace:*",
+    "@ztcli/cli-shared": "workspace:*",
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^22.19.0",
+    "tsdown": "^0.23.10",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
