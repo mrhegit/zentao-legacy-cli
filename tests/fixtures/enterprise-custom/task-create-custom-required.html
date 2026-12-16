@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/task-create-11-0-0.html">
+  <table class="table table-form">
+    <tr>
+      <th>所属项目</th>
+      <td>
+        <select name="project" id="project">
+          <option value="11" selected>核心交付项目</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">任务类型</th>
+      <td>
+        <select name="type" id="type" required>
+          <option value="devel" selected>开发</option>
+          <option value="test">测试</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">任务名称</th>
+      <td><input type="text" name="name" id="name" value="" required /></td>
+    </tr>
+    <tr>
+      <th class="required">审批单号</th>
+      <td><input type="text" name="custom_approval_no" id="custom_approval_no" value="" required /></td>
+    </tr>
+    <tr>
+      <th>任务描述</th>
+      <td><textarea name="desc" id="desc"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="ent-custom-create-uid-01" />
+  <input type="hidden" name="token" value="ent-custom-csrf-token-01" />
+</form>
+</body>
+</html>

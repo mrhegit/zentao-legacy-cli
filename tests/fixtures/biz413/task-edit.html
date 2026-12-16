@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/task-edit-1001.html">
+  <table class="table table-form">
+    <tr>
+      <th class="required">任务名称</th>
+      <td><input type="text" name="name" id="name" value="订单状态机联调任务" required /></td>
+    </tr>
+    <tr>
+      <th>所属项目</th>
+      <td>
+        <select name="project" id="project">
+          <option value="11" selected>核心交付项目</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属模块</th>
+      <td>
+        <select name="module" id="module">
+          <option value="0">/</option>
+          <option value="2" selected>/订单模块</option>
+          <option value="3">/支付模块</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>相关需求</th>
+      <td>
+        <select name="story" id="story">
+          <option value="0"></option>
+          <option value="3001" selected>3001:支持订单异常状态自动补偿</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>父任务</th>
+      <td>
+        <select name="parent" id="parent">
+          <option value="0" selected></option>
+          <option value="1005">1005:支付重构父任务</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>指派给</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value=""></option>
+          <option value="demo" selected>演示用户</option>
+          <option value="leader">项目负责人</option>
+          <option value="dev2">协作开发</option>
+          <option value="qa1">测试工程师</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">任务类型</th>
+      <td>
+        <select name="type" id="type" required>
+          <option value="design">设计</option>
+          <option value="devel" selected>开发</option>
+          <option value="test">测试</option>
+          <option value="study">研究</option>
+          <option value="discuss">讨论</option>
+          <option value="ui">界面</option>
+          <option value="affair">事务</option>
+          <option value="misc">其他</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>任务状态</th>
+      <td>
+        <select name="status" id="status">
+          <option value="wait" selected>未开始</option>
+          <option value="doing">进行中</option>
+          <option value="done">已完成</option>
+          <option value="pause">已暂停</option>
+          <option value="cancel">已取消</option>
+          <option value="closed">已关闭</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>优先级</th>
+      <td>
+        <select name="pri" id="pri">
+          <option value="1">1</option>
+          <option value="2" selected>2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>最初预计</th>
+      <td><input type="text" name="estimate" id="estimate" value="6" /></td>
+    </tr>
+    <tr>
+      <th>总计消耗</th>
+      <td><input type="text" name="consumed" id="consumed" value="1.5" /></td>
+    </tr>
+    <tr>
+      <th>预计剩余</th>
+      <td><input type="text" name="left" id="left" value="4.5" /></td>
+    </tr>
+    <tr>
+      <th>预计开始</th>
+      <td><input type="text" name="estStarted" id="estStarted" value="2026-12-15" /></td>
+    </tr>
+    <tr>
+      <th>实际开始</th>
+      <td><input type="text" name="realStarted" id="realStarted" value="" /></td>
+    </tr>
+    <tr>
+      <th>截止日期</th>
+      <td><input type="text" name="deadline" id="deadline" value="2026-12-30" /></td>
+    </tr>
+    <tr>
+      <th>任务描述</th>
+      <td><textarea name="desc" id="desc">&lt;p&gt;完成订单状态流转接口联调并补充单元测试。&lt;/p&gt;</textarea></td>
+    </tr>
+    <tr>
+      <th>抄送给</th>
+      <td>
+        <select name="mailto[]" id="mailto" multiple="multiple">
+          <option value="leader" selected>项目负责人</option>
+          <option value="qa1" selected>测试工程师</option>
+          <option value="dev2">协作开发</option>
+          <option value="pm1">产品经理</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="lastEditedDate" value="2026-12-15 10:00:00" />
+  <input type="hidden" name="uid" value="biz413-edit-uid-01" />
+  <input type="hidden" name="token" value="biz413-csrf-token-edit" />
+</form>
+</body>
+</html>

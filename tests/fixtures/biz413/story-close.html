@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" action="/story-close-3001.html">
+  <table class="table table-form">
+    <tr>
+      <th class="required">关闭原因</th>
+      <td>
+        <select name="closedReason" id="closedReason" required>
+          <option value=""></option>
+          <option value="done" selected>已完成</option>
+          <option value="subdivided">已细分</option>
+          <option value="duplicate">重复</option>
+          <option value="postponed">延期</option>
+          <option value="willnotdo">不做</option>
+          <option value="cancel">已取消</option>
+          <option value="bydesign">设计如此</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>重复需求</th>
+      <td><input type="text" name="duplicateStory" id="duplicateStory" value="" /></td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="biz413-story-close-uid-01" />
+</form>
+</body>
+</html>

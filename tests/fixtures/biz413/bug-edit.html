@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/bug-edit-2001.html">
+  <table class="table table-form">
+    <tr>
+      <th class="required">所属产品</th>
+      <td>
+        <select name="product" id="product" required>
+          <option value="8" selected>核心业务产品</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>分支</th>
+      <td>
+        <select name="branch" id="branch">
+          <option value="0" selected>主干</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属模块</th>
+      <td>
+        <select name="module" id="module">
+          <option value="0">/</option>
+          <option value="2" selected>/订单模块</option>
+          <option value="3">/支付模块</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属项目</th>
+      <td>
+        <select name="project" id="project">
+          <option value="0"></option>
+          <option value="11" selected>核心交付项目</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">影响版本</th>
+      <td>
+        <select name="openedBuild[]" id="openedBuild" multiple="multiple" required>
+          <option value="trunk" selected>主干</option>
+          <option value="12" selected>v1.2.0</option>
+          <option value="13">v1.3.0</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>当前指派</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value=""></option>
+          <option value="demo" selected>演示用户</option>
+          <option value="leader">项目负责人</option>
+          <option value="dev2">协作开发</option>
+          <option value="qa1">测试工程师</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>截止日期</th>
+      <td><input type="text" name="deadline" id="deadline" value="2026-12-25" /></td>
+    </tr>
+    <tr>
+      <th>Bug类型</th>
+      <td>
+        <select name="type" id="type">
+          <option value="codeerror" selected>代码错误</option>
+          <option value="config">配置相关</option>
+          <option value="performance">性能问题</option>
+          <option value="security">安全相关</option>
+          <option value="others">其他</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>操作系统</th>
+      <td>
+        <select name="os" id="os">
+          <option value=""></option>
+          <option value="all">全部</option>
+          <option value="linux" selected>Linux</option>
+          <option value="windows">Windows</option>
+          <option value="osx">macOS</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>浏览器</th>
+      <td>
+        <select name="browser" id="browser">
+          <option value=""></option>
+          <option value="all">全部</option>
+          <option value="chrome" selected>Chrome</option>
+          <option value="firefox">Firefox</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">Bug标题</th>
+      <td><input type="text" name="title" id="title" value="并发提交订单时偶发状态覆盖" required /></td>
+    </tr>
+    <tr>
+      <th>严重程度</th>
+      <td>
+        <select name="severity" id="severity">
+          <option value="1">1</option>
+          <option value="2" selected>2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>优先级</th>
+      <td>
+        <select name="pri" id="pri">
+          <option value="1">1</option>
+          <option value="2" selected>2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>Bug状态</th>
+      <td>
+        <select name="status" id="status">
+          <option value="active" selected>激活</option>
+          <option value="resolved">已解决</option>
+          <option value="closed">已关闭</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>是否确认</th>
+      <td>
+        <select name="confirmed" id="confirmed">
+          <option value="0" selected>未确认</option>
+          <option value="1">已确认</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>相关需求</th>
+      <td>
+        <select name="story" id="story">
+          <option value="0"></option>
+          <option value="3001" selected>3001:支持订单异常状态自动补偿</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>相关任务</th>
+      <td>
+        <select name="task" id="task">
+          <option value="0"></option>
+          <option value="1001" selected>1001:订单状态机联调任务</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>重现步骤</th>
+      <td><textarea name="steps" id="steps">&lt;p&gt;[步骤] 并发发起两次订单状态更新请求。&lt;/p&gt;&lt;p&gt;[结果] 后发请求覆盖先发请求状态。&lt;/p&gt;&lt;p&gt;[期望] 命中并发冲突提示并拒绝覆盖。&lt;/p&gt;</textarea></td>
+    </tr>
+    <tr>
+      <th>抄送给</th>
+      <td>
+        <select name="mailto[]" id="mailto" multiple="multiple">
+          <option value="dev2" selected>协作开发</option>
+          <option value="qa1" selected>测试工程师</option>
+          <option value="leader">项目负责人</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>关键词</th>
+      <td><input type="text" name="keywords" id="keywords" value="订单,并发" /></td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="lastEditedDate" value="2026-12-15 10:00:00" />
+  <input type="hidden" name="uid" value="biz413-bug-edit-uid-01" />
+</form>
+</body>
+</html>

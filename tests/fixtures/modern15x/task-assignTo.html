@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" action="/task-assignTo-1001.html">
+  <table class="table table-form">
+    <tr>
+      <th>指派给</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value="demo" selected>演示用户</option>
+          <option value="leader">项目负责人</option>
+          <option value="dev2">协作开发</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">预计剩余</th>
+      <td><input type="text" name="left" id="left" value="4.5" required /></td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="modern15x-assign-uid-01" />
+</form>
+</body>
+</html>

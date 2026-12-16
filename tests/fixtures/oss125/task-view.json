@@ -1,0 +1,4 @@
+{
+  "status": "success",
+  "data": "{\"task\":{\"id\":\"1001\",\"parent\":\"0\",\"project\":\"11\",\"product\":\"8\",\"module\":\"2\",\"story\":\"3001\",\"storyVersion\":\"2\",\"name\":\"开源版工时登记任务\",\"type\":\"devel\",\"pri\":\"2\",\"estimate\":\"6\",\"consumed\":\"1\",\"left\":\"5\",\"deadline\":\"2026-12-30\",\"status\":\"doing\",\"mode\":\"\",\"mailto\":\"leader\",\"desc\":\"<p>开源版 12.5.3 任务详情。</p>\",\"openedBy\":\"leader\",\"openedDate\":\"2026-12-10 09:00:00\",\"assignedTo\":\"demo\",\"lastEditedDate\":\"2026-12-15 10:00:00\",\"deleted\":\"0\"},\"users\":{\"demo\":\"演示用户\",\"leader\":\"项目负责人\",\"qa1\":\"测试工程师\"},\"projects\":{\"11\":\"核心交付项目\"},\"products\":{\"8\":\"核心业务产品\"},\"modules\":{\"2\":\"/订单模块\"},\"actions\":[],\"efforts\":[]}"
+}

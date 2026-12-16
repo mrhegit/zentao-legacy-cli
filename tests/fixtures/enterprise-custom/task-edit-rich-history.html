@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/task-edit-1002.html">
+  <table class="table table-form">
+    <tr>
+      <th class="required">任务名称</th>
+      <td><input type="text" name="name" id="name" value="历史复杂富文本编辑保护任务" required /></td>
+    </tr>
+    <tr>
+      <th>所属项目</th>
+      <td>
+        <select name="project" id="project">
+          <option value="11" selected>核心交付项目</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属模块</th>
+      <td>
+        <select name="module" id="module">
+          <option value="0">/</option>
+          <option value="2" selected>/订单模块</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>相关需求</th>
+      <td>
+        <select name="story" id="story">
+          <option value="3001" selected>3001:支持订单异常状态自动补偿</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>指派给</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value="demo" selected>演示用户</option>
+          <option value="leader">项目负责人</option>
+          <option value="dev2">协作开发</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">任务类型</th>
+      <td>
+        <select name="type" id="type" required>
+          <option value="devel" selected>开发</option>
+          <option value="test">测试</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>任务状态</th>
+      <td>
+        <select name="status" id="status">
+          <option value="doing" selected>进行中</option>
+          <option value="wait">未开始</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>优先级</th>
+      <td>
+        <select name="pri" id="pri">
+          <option value="1">1</option>
+          <option value="2" selected>2</option>
+          <option value="3">3</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>最初预计</th>
+      <td><input type="text" name="estimate" id="estimate" value="8" /></td>
+    </tr>
+    <tr>
+      <th>总计消耗</th>
+      <td><input type="text" name="consumed" id="consumed" value="2" /></td>
+    </tr>
+    <tr>
+      <th>预计剩余</th>
+      <td><input type="text" name="left" id="left" value="6" /></td>
+    </tr>
+    <tr>
+      <th>预计开始</th>
+      <td><input type="text" name="estStarted" id="estStarted" value="2026-12-10" /></td>
+    </tr>
+    <tr>
+      <th>实际开始</th>
+      <td><input type="text" name="realStarted" id="realStarted" value="2026-12-11" /></td>
+    </tr>
+    <tr>
+      <th>截止日期</th>
+      <td><input type="text" name="deadline" id="deadline" value="2026-12-28" /></td>
+    </tr>
+    <tr>
+      <th>任务描述</th>
+      <td><textarea name="desc" id="desc">&lt;p&gt;状态流转矩阵说明，附图如下：{101.png}&lt;/p&gt;&lt;table border=&quot;1&quot;&gt;&lt;tbody&gt;&lt;tr&gt;&lt;th rowspan=&quot;2&quot;&gt;阶段&lt;/th&gt;&lt;th colspan=&quot;2&quot;&gt;处理规则&lt;/th&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th&gt;超时重试&lt;/th&gt;&lt;th&gt;人工介入&lt;/th&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;支付回调&lt;/td&gt;&lt;td&gt;最多 3 次&lt;/td&gt;&lt;td&gt;告警通知值班人&lt;/td&gt;&lt;/tr&gt;&lt;/tbody&gt;&lt;/table&gt;</textarea></td>
+    </tr>
+    <tr>
+      <th>抄送给</th>
+      <td>
+        <select name="mailto[]" id="mailto" multiple="multiple">
+          <option value="leader" selected>项目负责人</option>
+          <option value="qa1">测试工程师</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="lastEditedDate" value="2026-12-15 10:10:00" />
+  <input type="hidden" name="uid" value="ent-custom-edit-uid-01" />
+  <input type="hidden" name="token" value="ent-custom-csrf-token-edit" />
+</form>
+</body>
+</html>

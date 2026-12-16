@@ -1,0 +1,4 @@
+{
+  "status": "success",
+  "data": "{\"task\":{\"id\":\"1007\",\"parent\":\"0\",\"project\":\"11\",\"product\":\"8\",\"module\":\"2\",\"story\":\"3001\",\"storyVersion\":\"2\",\"fromBug\":\"0\",\"name\":\"多人协同联调任务\",\"type\":\"devel\",\"pri\":\"2\",\"estimate\":\"10\",\"consumed\":\"2\",\"left\":\"8\",\"deadline\":\"2026-12-28\",\"status\":\"doing\",\"mode\":\"multi\",\"mailto\":\"leader,dev2\",\"desc\":\"<p>前后端多人顺序协作任务。</p>\",\"openedBy\":\"leader\",\"openedDate\":\"2026-12-09 10:00:00\",\"assignedTo\":\"demo\",\"estStarted\":\"2026-12-12\",\"realStarted\":\"2026-12-12\",\"lastEditedDate\":\"2026-12-15 09:40:00\",\"deleted\":\"0\"},\"users\":{\"demo\":\"演示用户\",\"leader\":\"项目负责人\",\"dev2\":\"协作开发\"},\"projects\":{\"11\":\"核心交付项目\"},\"products\":{\"8\":\"核心业务产品\"},\"modules\":{\"2\":\"/订单模块\"},\"actions\":[],\"efforts\":[]}"
+}

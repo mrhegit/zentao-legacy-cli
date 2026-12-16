@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" action="/story-review-3001.html">
+  <table class="table table-form">
+    <tr>
+      <th>评审时间</th>
+      <td><input type="text" name="reviewedDate" id="reviewedDate" value="2026-12-15" /></td>
+    </tr>
+    <tr>
+      <th class="required">评审结果</th>
+      <td>
+        <select name="result" id="result" required>
+          <option value=""></option>
+          <option value="pass" selected>确认通过</option>
+          <option value="revert">撤销变更</option>
+          <option value="clarify">有待明确</option>
+          <option value="reject">拒绝</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>拒绝原因</th>
+      <td>
+        <select name="closedReason" id="closedReason">
+          <option value=""></option>
+          <option value="done">已完成</option>
+          <option value="subdivided">已细分</option>
+          <option value="duplicate">重复</option>
+          <option value="postponed">延期</option>
+          <option value="willnotdo">不做</option>
+          <option value="cancel">已取消</option>
+          <option value="bydesign">设计如此</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>重复需求</th>
+      <td><input type="text" name="duplicateStory" id="duplicateStory" value="" /></td>
+    </tr>
+    <tr>
+      <th>指派给</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value="demo" selected>演示用户</option>
+          <option value="leader">项目负责人</option>
+          <option value="pm1">产品经理</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>由谁评审</th>
+      <td>
+        <select name="reviewedBy[]" id="reviewedBy" multiple="multiple">
+          <option value="pm1" selected>产品经理</option>
+          <option value="leader">项目负责人</option>
+          <option value="demo">演示用户</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="biz413-story-review-uid-01" />
+</form>
+</body>
+</html>

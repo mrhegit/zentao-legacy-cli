@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/story-create-8-0-0.html">
+  <table class="table table-form">
+    <tr>
+      <th class="required">所属产品</th>
+      <td>
+        <select name="product" id="product" required>
+          <option value="8" selected>核心业务产品</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>分支</th>
+      <td>
+        <select name="branch" id="branch">
+          <option value="0" selected>主干</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属模块</th>
+      <td>
+        <select name="module" id="module">
+          <option value="0" selected>/</option>
+          <option value="2">/订单模块</option>
+          <option value="3">/支付模块</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属计划</th>
+      <td>
+        <select name="plan" id="plan">
+          <option value=""></option>
+          <option value="3">v1.3迭代计划</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>需求来源</th>
+      <td>
+        <select name="source" id="source">
+          <option value=""></option>
+          <option value="customer">客户</option>
+          <option value="user">用户</option>
+          <option value="po" selected>产品经理</option>
+          <option value="dev">开发人员</option>
+          <option value="qa">测试人员</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>来源备注</th>
+      <td><input type="text" name="sourceNote" id="sourceNote" value="" /></td>
+    </tr>
+    <tr>
+      <th>由谁评审</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value=""></option>
+          <option value="pm1" selected>产品经理</option>
+          <option value="leader">项目负责人</option>
+          <option value="demo">演示用户</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">需求名称</th>
+      <td><input type="text" name="title" id="title" value="" required /></td>
+    </tr>
+    <tr>
+      <th>优先级</th>
+      <td>
+        <select name="pri" id="pri">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3" selected>3</option>
+          <option value="4">4</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>预计工时</th>
+      <td><input type="text" name="estimate" id="estimate" value="0" /></td>
+    </tr>
+    <tr>
+      <th>需求描述</th>
+      <td><textarea name="spec" id="spec"></textarea></td>
+    </tr>
+    <tr>
+      <th>验收标准</th>
+      <td><textarea name="verify" id="verify"></textarea></td>
+    </tr>
+    <tr>
+      <th>抄送给</th>
+      <td>
+        <select name="mailto[]" id="mailto" multiple="multiple">
+          <option value="leader">项目负责人</option>
+          <option value="qa1">测试工程师</option>
+          <option value="pm1">产品经理</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>关键词</th>
+      <td><input type="text" name="keywords" id="keywords" value="" /></td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+    <tr>
+      <th>不需要评审</th>
+      <td><input type="checkbox" name="needNotReview" value="1" /></td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="biz413-story-create-uid-01" />
+</form>
+</body>
+</html>

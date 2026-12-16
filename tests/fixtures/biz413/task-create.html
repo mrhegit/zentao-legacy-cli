@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/task-create-11-0-0.html">
+  <table class="table table-form">
+    <tr>
+      <th>所属项目</th>
+      <td>
+        <select name="project" id="project">
+          <option value="11" selected>核心交付项目</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">任务类型</th>
+      <td>
+        <select name="type" id="type" required>
+          <option value="">请选择</option>
+          <option value="design">设计</option>
+          <option value="devel" selected>开发</option>
+          <option value="test">测试</option>
+          <option value="study">研究</option>
+          <option value="discuss">讨论</option>
+          <option value="ui">界面</option>
+          <option value="affair">事务</option>
+          <option value="misc">其他</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属模块</th>
+      <td>
+        <select name="module" id="module">
+          <option value="0" selected>/</option>
+          <option value="2">/订单模块</option>
+          <option value="3">/支付模块</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>指派给</th>
+      <td>
+        <select name="assignedTo[]" id="assignedTo">
+          <option value=""></option>
+          <option value="demo">演示用户</option>
+          <option value="leader">项目负责人</option>
+          <option value="dev2">协作开发</option>
+          <option value="qa1">测试工程师</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>相关需求</th>
+      <td>
+        <select name="story" id="story">
+          <option value="0" selected></option>
+          <option value="3001">3001:支持订单异常状态自动补偿</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">任务名称</th>
+      <td><input type="text" name="name" id="name" value="" required /></td>
+    </tr>
+    <tr>
+      <th>优先级</th>
+      <td>
+        <select name="pri" id="pri">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3" selected>3</option>
+          <option value="4">4</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>最初预计</th>
+      <td><input type="text" name="estimate" id="estimate" value="0" /></td>
+    </tr>
+    <tr>
+      <th>预计开始</th>
+      <td><input type="text" name="estStarted" id="estStarted" value="" /></td>
+    </tr>
+    <tr>
+      <th>截止日期</th>
+      <td><input type="text" name="deadline" id="deadline" value="" /></td>
+    </tr>
+    <tr>
+      <th>任务描述</th>
+      <td><textarea name="desc" id="desc"></textarea></td>
+    </tr>
+    <tr>
+      <th>抄送给</th>
+      <td>
+        <select name="mailto[]" id="mailto" multiple="multiple">
+          <option value="leader">项目负责人</option>
+          <option value="qa1">测试工程师</option>
+          <option value="dev2">协作开发</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+    <tr>
+      <th>添加之后</th>
+      <td>
+        <input type="radio" name="after" value="continueAdding" />继续添加
+        <input type="radio" name="after" value="toTaskList" checked />返回任务列表
+      </td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="biz413-create-uid-01" />
+</form>
+</body>
+</html>

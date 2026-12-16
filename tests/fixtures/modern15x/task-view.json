@@ -1,0 +1,4 @@
+{
+  "status": "success",
+  "data": "{\"task\":{\"id\":\"1001\",\"parent\":\"0\",\"project\":\"1\",\"execution\":\"11\",\"product\":\"8\",\"module\":\"2\",\"name\":\"15.x 边界探测任务\",\"type\":\"devel\",\"pri\":\"2\",\"estimate\":\"6\",\"consumed\":\"1.5\",\"left\":\"4.5\",\"deadline\":\"2026-12-30\",\"status\":\"wait\",\"mode\":\"\",\"desc\":\"<p>15.x 执行模型任务描述。</p>\",\"openedBy\":\"leader\",\"openedDate\":\"2026-12-10 09:00:00\",\"assignedTo\":\"demo\",\"lastEditedDate\":\"2026-12-15 10:00:00\",\"deleted\":\"0\"},\"users\":{\"demo\":\"演示用户\",\"leader\":\"项目负责人\"},\"projects\":{\"1\":\"大项目总集\",\"11\":\"核心交付迭代-1\"},\"products\":{\"8\":\"核心业务产品\"},\"modules\":{\"2\":\"/订单模块\"},\"actions\":[]}"
+}

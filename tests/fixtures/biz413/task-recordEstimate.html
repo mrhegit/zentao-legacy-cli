@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- 旧版直返表单对照样本。当前企业站点实际返回同任务 302，见 zentao-mock-server.ts。 -->
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" action="/task-recordEstimate-1001.html">
+  <table class="table table-form">
+    <tr>
+      <th class="required">日期</th>
+      <td><input type="text" name="dates[]" value="2026-12-15" required /></td>
+      <th class="required">工时</th>
+      <td><input type="text" name="consumed[]" value="" required /></td>
+      <th class="required">剩余</th>
+      <td><input type="text" name="left[]" value="" required /></td>
+      <th>备注</th>
+      <td><input type="text" name="work[]" value="" /></td>
+    </tr>
+  </table>
+  <input type="hidden" name="id[]" value="1" />
+  <input type="hidden" name="uid" value="biz413-estimate-uid-01" />
+</form>
+</body>
+</html>

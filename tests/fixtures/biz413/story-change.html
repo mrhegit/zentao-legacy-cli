@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/story-change-3001.html">
+  <table class="table table-form">
+    <tr>
+      <th>由谁评审</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value="pm1" selected>产品经理</option>
+          <option value="leader">项目负责人</option>
+          <option value="demo">演示用户</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">需求名称</th>
+      <td><input type="text" name="title" id="title" value="支持订单异常状态自动补偿" required /></td>
+    </tr>
+    <tr>
+      <th>需求描述</th>
+      <td><textarea name="spec" id="spec">&lt;p&gt;当外部支付回调超时时，定时任务自动查询交易状态并补偿订单状态。&lt;/p&gt;</textarea></td>
+    </tr>
+    <tr>
+      <th>验收标准</th>
+      <td><textarea name="verify" id="verify">&lt;p&gt;1. 超时 5 分钟后自动触发补偿；2. 重复回调保证幂等。&lt;/p&gt;</textarea></td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+    <tr>
+      <th>不需要评审</th>
+      <td><input type="checkbox" name="needNotReview" value="1" /></td>
+    </tr>
+  </table>
+  <input type="hidden" name="version" value="2" />
+  <input type="hidden" name="lastEditedDate" value="2026-12-12 16:00:00" />
+  <input type="hidden" name="uid" value="biz413-story-change-uid-01" />
+</form>
+</body>
+</html>

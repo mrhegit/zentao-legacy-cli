@@ -1,0 +1,4 @@
+{
+  "status": "success",
+  "data": "{\"bugs\":[{\"id\":\"2101\",\"product\":\"8\",\"project\":\"11\",\"module\":\"2\",\"title\":\"开源版新建回归缺陷\",\"status\":\"active\",\"confirmed\":\"0\",\"severity\":\"2\",\"pri\":\"2\",\"openedBy\":\"demo\",\"openedDate\":\"2026-12-15 10:30:00\",\"openedBuild\":\"trunk\",\"assignedTo\":\"demo\",\"lastEditedDate\":\"2026-12-15 10:30:00\",\"deleted\":\"0\"}],\"users\":{\"demo\":\"演示用户\",\"qa1\":\"测试工程师\"},\"products\":{\"8\":\"核心业务产品\"},\"projects\":{\"11\":\"核心交付项目\"},\"pager\":{\"recTotal\":\"1\"}}"
+}

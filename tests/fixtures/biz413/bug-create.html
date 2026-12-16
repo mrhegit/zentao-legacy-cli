@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/bug-create-8-0-moduleID=0.html">
+  <table class="table table-form">
+    <tr>
+      <th class="required">所属产品</th>
+      <td>
+        <select name="product" id="product" required>
+          <option value="8" selected>核心业务产品</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>分支</th>
+      <td>
+        <select name="branch" id="branch">
+          <option value="0" selected>主干</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属模块</th>
+      <td>
+        <select name="module" id="module">
+          <option value="0" selected>/</option>
+          <option value="2">/订单模块</option>
+          <option value="3">/支付模块</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>所属项目</th>
+      <td>
+        <select name="project" id="project">
+          <option value="0"></option>
+          <option value="11" selected>核心交付项目</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">影响版本</th>
+      <td>
+        <select name="openedBuild[]" id="openedBuild" multiple="multiple" required>
+          <option value="trunk" selected>主干</option>
+          <option value="12">v1.2.0</option>
+          <option value="13">v1.3.0</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>当前指派</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value=""></option>
+          <option value="demo">演示用户</option>
+          <option value="leader">项目负责人</option>
+          <option value="dev2">协作开发</option>
+          <option value="qa1">测试工程师</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>截止日期</th>
+      <td><input type="text" name="deadline" id="deadline" value="" /></td>
+    </tr>
+    <tr>
+      <th>Bug类型</th>
+      <td>
+        <select name="type" id="type">
+          <option value="codeerror" selected>代码错误</option>
+          <option value="config">配置相关</option>
+          <option value="install">安装部署</option>
+          <option value="security">安全相关</option>
+          <option value="performance">性能问题</option>
+          <option value="standard">标准规范</option>
+          <option value="others">其他</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>操作系统</th>
+      <td>
+        <select name="os" id="os">
+          <option value="" selected></option>
+          <option value="all">全部</option>
+          <option value="linux">Linux</option>
+          <option value="windows">Windows</option>
+          <option value="osx">macOS</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>浏览器</th>
+      <td>
+        <select name="browser" id="browser">
+          <option value="" selected></option>
+          <option value="all">全部</option>
+          <option value="chrome">Chrome</option>
+          <option value="firefox">Firefox</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">Bug标题</th>
+      <td><input type="text" name="title" id="title" value="" required /></td>
+    </tr>
+    <tr>
+      <th>严重程度</th>
+      <td>
+        <select name="severity" id="severity">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3" selected>3</option>
+          <option value="4">4</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>优先级</th>
+      <td>
+        <select name="pri" id="pri">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3" selected>3</option>
+          <option value="4">4</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>重现步骤</th>
+      <td><textarea name="steps" id="steps">&lt;p&gt;[步骤]&lt;/p&gt;&lt;p&gt;[结果]&lt;/p&gt;&lt;p&gt;[期望]&lt;/p&gt;</textarea></td>
+    </tr>
+    <tr>
+      <th>相关需求</th>
+      <td>
+        <select name="story" id="story">
+          <option value="0" selected></option>
+          <option value="3001">3001:支持订单异常状态自动补偿</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>相关任务</th>
+      <td>
+        <select name="task" id="task">
+          <option value="0" selected></option>
+          <option value="1001">1001:订单状态机联调任务</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>抄送给</th>
+      <td>
+        <select name="mailto[]" id="mailto" multiple="multiple">
+          <option value="qa1">测试工程师</option>
+          <option value="dev2">协作开发</option>
+          <option value="leader">项目负责人</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>关键词</th>
+      <td><input type="text" name="keywords" id="keywords" value="" /></td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="biz413-bug-create-uid-01" />
+</form>
+</body>
+</html>

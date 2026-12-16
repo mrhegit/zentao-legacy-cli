@@ -1,0 +1,4 @@
+{
+  "status": "success",
+  "data": "{\"task\":{\"id\":\"1001\",\"project\":\"11\",\"product\":\"8\",\"module\":\"2\",\"name\":\"9.x 兼容基础任务\",\"type\":\"devel\",\"pri\":\"3\",\"estimate\":\"4\",\"consumed\":\"1\",\"left\":\"3\",\"deadline\":\"2026-12-30\",\"status\":\"wait\",\"desc\":\"<p>9.x 极简任务详情。</p>\",\"openedBy\":\"leader\",\"openedDate\":\"2026-12-10 09:00:00\",\"assignedTo\":\"demo\",\"lastEditedDate\":\"2026-12-15 10:00:00\",\"deleted\":\"0\"},\"users\":{\"demo\":\"演示用户\",\"leader\":\"项目负责人\"},\"projects\":{\"11\":\"核心交付项目\"},\"products\":{\"8\":\"核心业务产品\"},\"modules\":{\"2\":\"/订单模块\"},\"actions\":[]}"
+}

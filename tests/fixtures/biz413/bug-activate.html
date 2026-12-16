@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<body>
+<form id="ajaxForm" class="main-form" method="post" enctype="multipart/form-data" action="/bug-activate-2001.html">
+  <table class="table table-form">
+    <tr>
+      <th>指派给</th>
+      <td>
+        <select name="assignedTo" id="assignedTo">
+          <option value="demo" selected>演示用户</option>
+          <option value="dev2">协作开发</option>
+          <option value="leader">项目负责人</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th class="required">影响版本</th>
+      <td>
+        <select name="openedBuild[]" id="openedBuild" multiple="multiple" required>
+          <option value="trunk" selected>主干</option>
+          <option value="12">v1.2.0</option>
+          <option value="13">v1.3.0</option>
+        </select>
+      </td>
+    </tr>
+    <tr>
+      <th>附件</th>
+      <td>
+        <input type="file" name="files[]" />
+        <input type="text" name="labels[]" value="" />
+      </td>
+    </tr>
+    <tr>
+      <th>备注</th>
+      <td><textarea name="comment" id="comment"></textarea></td>
+    </tr>
+  </table>
+  <input type="hidden" name="uid" value="biz413-bug-activate-uid-01" />
+</form>
+</body>
+</html>
