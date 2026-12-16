@@ -7,7 +7,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "pnpm --filter @mrhenpm/ztcli build",
+    "build": "pnpm --filter ztcli build",
     "test": "pnpm build && vitest run"
   },
   "devDependencies": {

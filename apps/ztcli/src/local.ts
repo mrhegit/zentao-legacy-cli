@@ -218,7 +218,7 @@ export async function inspectBundledSkill(
         target_zentao: null,
         warning: "未找到内置 skill.manifest.json，当前环境不可用内置 Skill 清单",
         remediation:
-          "仅影响 skill export，不影响正常读写；如需导出 Skill，请安装完整 @mrhenpm/ztcli 发布包或同步内置 skills 目录",
+          "仅影响 skill export，不影响正常读写；如需导出 Skill，请安装完整 ztcli 发布包或同步内置 skills 目录",
       };
     }
     throw error;
