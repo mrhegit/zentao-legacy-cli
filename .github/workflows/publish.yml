@@ -23,7 +23,7 @@ jobs:
           node-version: "24.18.0"
       - name: 核对包名与版本标签
         run: |
-          test "$(node -p "require('./apps/ztcli/package.json').name")" = '@mrhegit/ztcli'
+          test "$(node -p "require('./apps/ztcli/package.json').name")" = '@mrhenpm/ztcli'
           test "$(node -p "require('./apps/ztcli/package.json').version")" = "${GITHUB_REF_NAME#v}"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile

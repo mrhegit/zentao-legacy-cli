@@ -16,7 +16,7 @@
 | `packages/protocol-read`  | `@ztcli/protocol-read`  | `PATH_INFO` 只读路由、双层 JSON 解包与 MD5 校验、PHP 弱类型解析、多态响应识别、表单字段探测、富文本转换与流式附件下载       |
 | `packages/protocol-write` | `@ztcli/protocol-write` | 29 项写动作执行引擎、写入开关与产品/项目范围校验、表单基线合并、Markdown 安全 HTML 编译、multipart 上传与正文图片绑定       |
 | `packages/cli-shared`     | `@ztcli/cli-shared`     | 统一 JSON 输出结构（`Meta<"read" \| "write" \| "dry-run">`）、错误恢复提示、超长转存（Spill-to-File）、Git 与 `.ztcli.json` |
-| `apps/ztcli`              | `@mrhegit/ztcli`        | 统一读写 CLI 应用（命令名 `ztcli`），整合查询、配置、认证、草稿、探测、Skill 导出与全部 29 项写子命令                       |
+| `apps/ztcli`              | `@mrhenpm/ztcli`        | 统一读写 CLI 应用（命令名 `ztcli`），整合查询、配置、认证、草稿、探测、Skill 导出与全部 29 项写子命令                       |
 
 ### 打包与元数据同步
 
