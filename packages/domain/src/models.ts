@@ -34,6 +34,21 @@ export type Summary = {
   task_id: number | null;
   version: number | null;
   deleted: boolean;
+  confirmed?: boolean;
+  parent_id?: number | null;
+  mode?: string | null;
+  opened_build?: string[];
+  resolution?: string | null;
+  resolved_build?: string | null;
+  activated_count?: number;
+  execution_id?: number | null;
+  est_started?: string | null;
+  real_started?: string | null;
+  from_bug?: number | null;
+  stage?: string | null;
+  plan?: EntityRef | null;
+  branch?: number | null;
+  source?: string | null;
 };
 
 export type HistoryEntry = {
@@ -52,6 +67,10 @@ export type Detail = Summary & {
   steps: string;
   children?: ChildTask[];
   story?: Story | null;
+  mailto?: string[];
+  duplicate_bug?: number | null;
+  os?: string | null;
+  browser?: string | null;
   history: HistoryEntry[];
   files: { id: number; title: string; extension: string; size: number }[];
   efforts: {

@@ -1,4 +1,6 @@
+export * from "./actions.js";
 export * from "./models.js";
+export * from "./transitions.js";
 
 // 错误分类由整个只读依赖图共享，避免协议层反向依赖终端层。
 export const exitCodes = {
