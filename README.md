@@ -5,7 +5,7 @@
 ![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-0a7ea4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-面向 **禅道企业版 4.1.3** 及对应 **开源版 12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口，不含 RESTful API v1/v2；其他版本不做额外保证）的读写合一 TypeScript 命令行工具（`ztcli`）与配套 Agent Skill（[`skills/zentao-legacy-cli/SKILL.md`](skills/zentao-legacy-cli/SKILL.md)），适用于日常终端操作及 Codex、Claude Code、Cursor 等 AI 编程客户端。
+面向 **禅道企业版 4.1.3** 及对应 **开源版 12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口，不含 RESTful API v1/v2；其他版本不做额外保证）的读写合一 TypeScript 命令行工具（npm 包名 `zentao-ctl`，命令 `ztcli`）与配套 Agent Skill（[`skills/zentao-legacy-cli/SKILL.md`](skills/zentao-legacy-cli/SKILL.md)），适用于日常终端操作及 Codex、Claude Code、Cursor 等 AI 编程客户端。
 
 ## 核心能力
 
@@ -25,7 +25,7 @@
 ### 1. 全局安装
 
 ```sh
-npm install -g ztcli
+npm install -g zentao-ctl
 ztcli --version
 ```
 
@@ -79,8 +79,8 @@ printf '%s\n' "$ZENTAO_PASSWORD" | ztcli auth login \
 
 以下命令适用于 npm 全局安装。Windows 上运行中的进程可能占用安装文件。先记下自动保活开关和进程号，运行 `ztcli auth keep-alive stop` 并确认进程退出。没有配置过站点时可以直接升级或卸载。
 
-- **升级**。运行 `npm install -g ztcli@latest`，再用 `ztcli --version` 核对版本。要恢复原先开启的保活，可用 `ztcli config set keep_alive true` 等待下次业务活动，或在会话有效时用 `ztcli auth keep-alive start` 立即启动。
-- **卸载**。如需清理登录信息，先运行 `ztcli auth logout` 并核对注销结果，再执行 `npm uninstall -g ztcli`。卸载命令只移除程序包。用户配置、缓存、系统凭据库中的条目和已导出的 Skill 需要单独管理。
+- **升级**。运行 `npm install -g zentao-ctl@latest`，再用 `ztcli --version` 核对版本。要恢复原先开启的保活，可用 `ztcli config set keep_alive true` 等待下次业务活动，或在会话有效时用 `ztcli auth keep-alive start` 立即启动。
+- **卸载**。如需清理登录信息，先运行 `ztcli auth logout` 并核对注销结果，再执行 `npm uninstall -g zentao-ctl`。卸载命令只移除程序包。用户配置、缓存、系统凭据库中的条目和已导出的 Skill 需要单独管理。
 
 ### 3. 检查环境与配置
 
