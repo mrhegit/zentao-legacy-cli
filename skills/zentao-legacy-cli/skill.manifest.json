@@ -1,6 +1,6 @@
 {
   "name": "zentao-legacy-cli",
-  "skill_version": "1.0.0",
+  "skill_version": "1.0.1",
   "min_cli_version": "1.0.0",
   "max_cli_major": 1,
   "target_zentao": "biz-4.1.3",

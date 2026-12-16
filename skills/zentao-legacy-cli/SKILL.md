@@ -14,7 +14,7 @@ description: >-
   新建任务/缺陷/需求、需求变更与评审、拆分子任务、指派/确认/解决/关闭/重新激活、增量编辑字段、
   上传附件和正文图片，按当前 Git 分支查单及整理工作记录。
 metadata:
-  skill_version: "1.0.0"
+  skill_version: "1.0.1"
   min_cli_version: "1.0.0"
   target_zentao: "biz-4.1.3"
 ---

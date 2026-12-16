@@ -2,7 +2,7 @@
 
 [![Node.js >=22.12](https://img.shields.io/badge/node-%3E%3D22.12-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Target ZenTao](https://img.shields.io/badge/ZenTao-Biz%204.1.3%20%2F%20OSS%2012.5.x-0c64eb)](docs/ARCHITECTURE.md)
-![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-0a7ea4)
+![Version 1.0.1](https://img.shields.io/badge/version-1.0.1-0a7ea4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 面向 **禅道企业版 4.1.3** 及对应 **开源版 12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口，不含 RESTful API v1/v2；其他版本不做额外保证）的读写合一 TypeScript 命令行工具（`@mrhenpm/ztcli` / `ztcli`）与配套 Agent Skill（[`skills/zentao-legacy-cli/SKILL.md`](skills/zentao-legacy-cli/SKILL.md)），适用于日常终端操作及 Codex、Claude Code、Cursor 等 AI 编程客户端。
@@ -374,6 +374,16 @@ pnpm build
 pnpm test
 pnpm exec biome check .
 ```
+
+### 发布正式版
+
+维护者提交版本更新后，推送与包版本一致的新标签（格式为 `v主版本.次版本.补丁版本`）。普通分支推送不会触发发布。
+
+1. 同步更新 `apps/ztcli/package.json` 的版本、`packages/cli-shared/src/index.ts` 的 CLI 版本、Skill 清单和 `SKILL.md` 的 `skill_version`，以及本页版本徽章。
+2. [发布工作流](.github/workflows/publish.yml) 核对版本，运行检查和测试，在工作区外试装打好的包。
+3. GitHub Actions 在 `npm` 环境通过 OIDC 将同一安装包发布为 `latest`，随后创建对应的 [GitHub Release](https://github.com/mrhegit/zentao-legacy-cli/releases)。
+
+若 npm 已发布成功，只有创建 Release 失败，在 Actions 中选择 **Re-run failed jobs**。已发布的版本不能覆盖，修正包内容需发布新版本。
 
 更多说明：
 
