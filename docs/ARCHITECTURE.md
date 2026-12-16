@@ -1,254 +1,141 @@
 # 系统架构与协议说明
 
-本文档面向维护者与贡献者，说明 `zentao-legacy-cli` 的工作区包结构、读写职责隔离、禅道企业版 4.1.3 只读与受限写协议适配、出站防泄露与审计哈希链规范、富文本与附件处理、CLI 输出契约、会话安全模型及自动化测试架构。
+本文档面向维护者与贡献者，说明 `zentao-legacy-cli` 的工作区结构、禅道企业版 4.1.3 / 开源版 12.5.x 读写协议适配、流式附件处理、增量编辑基线合并、配置会话管理及自动化测试结构。安全边界与凭据管理说明见 [`SECURITY.md`](../SECURITY.md)。
 
 ---
 
-## 1. Monorepo 包划分与双包隔离架构
+## 1. Monorepo 工作区与单包构建
 
-项目基于 pnpm Workspace 构建（根工作区 + 5 个内部共享包 + 2 个独立可发布 CLI 应用，共 8 个工作区包），采用「领域模型与协议传输对象分离（Domain ≠ Wire DTO）」及「只读与受限写独立打包」的分层设计：
+项目基于 pnpm Workspace 构建，包含 1 个私有根工作区、5 个内部共享包与 1 个独立可发布的统一 CLI 应用（共 7 个工作区包）：
 
-| 包 / 应用                 | 包名                    | 职责与依赖边界                                                                                                                         |
-| ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `.`（工作区根）           | `zentao-legacy-cli`     | 私有根工作区，统一管理构建、测试、只读隔离校验、Biome 与 TypeScript 工具链                                                             |
-| `packages/domain`         | `@ztcli/domain`         | 纯 TypeScript 领域模型（`Summary`、`Detail`、`HistoryEntry`、`storyVersionDrift`）、错误码与退出码 `0~9`；零 I/O 与协议依赖            |
-| `packages/security`       | `@ztcli/security`       | `policy.json` 严格 Schema 与权限/ACL 校验、系统凭据库与受限 tmpfs 会话存储、跨进程文件锁、读限流熔断、全局脱敏、不可信封装与审计校验   |
-| `packages/protocol-read`  | `@ztcli/protocol-read`  | 禅道 4.1.3 `PATH_INFO` 只读路由、双层 JSON 解包与 MD5 校验、Zod v4 PHP 弱类型转换、多态响应归一化、只读表单探测、富文本转换与受控缓存  |
-| `packages/protocol-write` | `@ztcli/protocol-write` | 禅道 4.1.3 受限写协议、`write_scope` 作用域与写频控、出站 DLP 扫描、`plan_digest` 一次性计划存根、单次 POST 写提交、回读核验与审计写入 |
-| `packages/cli-shared`     | `@ztcli/cli-shared`     | 统一 JSON 输出信封、细粒度错误恢复提示、超长内容写入文件摘要、Git 安全调用与分支单号推断                                               |
-| `apps/ztcli-read`         | `@mrhegit/ztcli-read`   | 独立可发布的只读 CLI npm 包；仅依赖 `domain`、`security`、`protocol-read`、`cli-shared` 及 3 项外置运行依赖                            |
-| `apps/ztcli-write`        | `@mrhegit/ztcli-write`  | 独立可发布的受限写 CLI npm 包；依赖上述 5 个内部包与 2 项外置运行依赖，默认处于写入前预览模式                                          |
+| 路径                      | 包名                    | 职责                                                                                                                        |
+| ------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `.`                       | `zentao-legacy-cli`     | 私有根工作区，统一管理构建、测试、Biome 与 TypeScript 配置                                                                  |
+| `packages/domain`         | `@ztcli/domain`         | 领域模型（`Summary`、`Detail`、`HistoryEntry`、`storyVersionDrift`）、29 项写动作枚举、状态转换规则、错误码与退出码 `0–8`   |
+| `packages/security`       | `@ztcli/security`       | `config.json` 读写与校验、系统密钥环与本地文件会话存储、跨进程会话锁、日志脱敏、文件名净化与敏感路径校验                    |
+| `packages/protocol-read`  | `@ztcli/protocol-read`  | `PATH_INFO` 只读路由、双层 JSON 解包与 MD5 校验、PHP 弱类型解析、多态响应识别、表单字段探测、富文本转换与流式附件下载       |
+| `packages/protocol-write` | `@ztcli/protocol-write` | 29 项写动作执行引擎、写入开关与产品/项目范围校验、表单基线合并、Markdown 安全 HTML 编译、multipart 上传与正文图片绑定       |
+| `packages/cli-shared`     | `@ztcli/cli-shared`     | 统一 JSON 输出结构（`Meta<"read" \| "write" \| "dry-run">`）、错误恢复提示、超长转存（Spill-to-File）、Git 与 `.ztcli.json` |
+| `apps/ztcli`              | `@mrhegit/ztcli`        | 统一读写 CLI 应用（命令名 `ztcli`），整合查询、配置、认证、草稿、探测、Skill 导出与全部 29 项写子命令                       |
 
-### 独立 npm 包构建与 Skill 双路径加载
+### 打包与元数据同步
 
-- 两个 CLI 应用均使用 `tsdown` 将工作区源码与 `zod`、`commander`、`cheerio` 打包为单文件 ESM 入口：
-  - `apps/ztcli-read/bin/ztcli-read.mjs` → `apps/ztcli-read/dist/ztcli-read.mjs`
-  - `apps/ztcli-write/bin/ztcli-write.mjs` → `apps/ztcli-write/dist/ztcli-write.mjs`
-- 两个包通过 `deps.neverBundle` 仅外置极少量运行时依赖：
-  - `@mrhegit/ztcli-read` 外置 3 项：`@napi-rs/keyring`（平台原生 `.node` 模块）、`undici`（HTTP 代理与 DNS 校验连接池）与 `turndown`（HTML 转 Markdown 库，避免其底层 DOM 实现进入只读打包产物）；
-  - `@mrhegit/ztcli-write` 仅外置 2 项：`@napi-rs/keyring` 与 `undici`（`richtext.ts` 将 `TurndownService` 改为惰性单例，使写包打包时彻底剔除 `turndown`）。
-- 根目录 `skills/zentao-legacy-cli/` 为 Skill 唯一源码真源，根 `README.md` 与 `LICENSE` 为发包元信息唯一真源。构建与 `prepack` 阶段由 `scripts/sync-read-skill.mjs` 同步 Skill 至 `apps/ztcli-read/skills/zentao-legacy-cli/`，由 `scripts/sync-pkg-meta.mjs` 将根 `README.md` 与 `LICENSE` 同步至对应 CLI 包目录（同步副本均已列入 `.gitignore`）。`apps/ztcli-read/src/local.ts` 在运行时优先定位包内 `../skills/zentao-legacy-cli/`，不存在时再回退至工作区根目录 `../../../skills/zentao-legacy-cli/`。
-
-### 编译期与构建产物只读隔离
-
-- `packages/protocol-read` 与 `apps/ztcli-read` 全链仅允许发送 `GET`/`HEAD` 及**唯一 1 处硬编码人工登录请求 `POST /user-login.json`**（登出为 `GET /user-logout.json`），不导出通用表单提交函数。
-- 静态与构建校验由 `biome.json`（含 `noRestrictedImports` 禁止只读包导入 `@ztcli/protocol-write`，以及 `scripts/read-transport.grit` 传输约束）与 `scripts/verify-read-isolation.mjs` 共同执行，确保依赖树、源码 AST、打包产物文本及运行时 `--help` 注册命令严格符合 10 项只读子命令白名单。
+- `apps/ztcli` 使用 `tsdown` 将工作区内部包及 `zod`、`commander`、`cheerio` 打包为单文件 ESM 入口：`apps/ztcli/bin/ztcli.mjs` → `apps/ztcli/dist/ztcli.mjs`。
+- 未内联的运行时外部依赖仅保留 3 项：`@napi-rs/keyring`（原生密钥环绑定）、`undici`（HTTP 代理与 TLS 传输）与 `turndown`（HTML 转 Markdown）。
+- 根目录 `skills/zentao-legacy-cli/` 为配套 Agent Skill 的唯一源文件，由 `scripts/sync-skill.mjs` 同步至 `apps/ztcli/skills/zentao-legacy-cli/`；`apps/ztcli/src/local.ts` 在运行时优先定位包内目录，缺失时回退工作区根目录。
+- `prepack` 先运行 `pnpm run build`，构建 CLI 并同步 Skill。随后由 `scripts/sync-pkg-meta.mjs` 将根目录 `README.md`（相对链接自动改写为完整 GitHub URL）与 `LICENSE` 同步至 `apps/ztcli/`。
 
 ---
 
-## 2. 禅道企业版 4.1.3 只读协议适配（`@ztcli/protocol-read`）
+## 2. 配置、会话与连接池复用
 
-### 2.1 PATH_INFO 白名单路由
-
-- 所有请求均基于 `policy.allowed_host`（默认严格外部 HTTPS 根域名；显式配置 `allow_private_host: true` 时允许公司内网 HTTPS 主机，仍永久封禁本机回环、链路本地/云元数据地址及含 `user:pass@` 的 URL）与固定模块/方法白名单拼接 `/{module}-{method}[-{args}...].{ext}`；实体编号严格校验 1 至 10 位正整数。列表路由支持 `my tasks`、`my stories`（支持 `--product <id>` 过滤）与 `my bugs`。
-- `createSafeDispatcher(policy)` 统一管理网络传输层：存在代理环境变量时复用 `EnvHttpProxyAgent`，直连时通过 `undici` `Agent({ connect: { lookup } })` 对 DNS 解析返回的全部 IP 调用 `@ztcli/security` 的 `assertSafeResolvedIp(ip, policy.allow_private_host)` 校验（永久拒绝回环、未指定与云元数据地址，`allow_private_host: false` 时同时拒绝私网地址与 CGNAT/ULA），并由 `Reader` 实例缓存复用连接池（调用 `close()` 释放）。`fetch` 固定使用 `redirect: "manual"`，禁止跳过 TLS 证书校验（要求 TLS 1.2+），默认 JSON 响应体上限 `16 MiB`。
-
-### 2.2 双层 JSON 解包与 MD5 完整性校验
-
-旧版禅道 JSON 接口返回结构通常为 `{ status: "success", data: "<JSON字符串>", md5: "<32位十六进制>" }`：
-
-1. 若外层存在非空 `md5` 且 `data` 为字符串，计算 `data` 原始 UTF-8 字节的 MD5 并比对；不匹配即拒绝解析并抛出 `PROTOCOL_INTEGRITY_ERROR`（退出码 `1`）。
-2. 对 `data` 执行二次 `JSON.parse()`（若为对象则兼容透传），再经 Zod v4 清洗映射为 `@ztcli/domain` 实体。
-
-### 2.3 Zod v4 PHP 弱类型解析与字典裁剪
-
-针对 PHP `json_encode` 的典型特征提供专用组合器（`packages/protocol-read/src/wire.ts`）：
-
-- `phpBool`：兼容 `true`/`false`、`0`/`1`、`"0"`/`"1"`、`"yes"`/`"no"` 及空白字符串（先 `.trim()`）；
-- `phpInt` / `phpIntOptional` / `phpFloat`：兼容字符串数字、空串、`false` 与 `null`；
-- `phpNullableDate`：将 `"0000-00-00*"` 归零日期归一化为 `null`；
-- `phpMapOrEmptyArray`：兼容 PHP 空数组 `[]` 与非空顺序数组（按索引映射为键值对象）；
-- `dictionaryValue` 忽略 `null`/`false`/`number` 异常值；`parseDetail` 对 `actions`/`efforts`/`files` 优先保留非空集合，防止顶层空数组覆盖实体内嵌数据；同步解析任务子任务列表（`children`）与缺陷关联需求/任务编号（`story_id`/`task_id`）。
-- Zod 校验失败时，`decode()` 在 `PROTOCOL_PARSE_ERROR` 错误的 `details.invalid_fields` 中返回脱敏后的出错字段路径与原因（最多 8 条，不包含原始字段值）。
-- **冗余字典裁剪与名称解析**：`entities.ts` 在转换阶段就地将 `assignedTo`、`openedBy`、`module`、`project`、`product` 解析为 `{ account, realname }` 或 `{ id, name }`，随后丢弃顶层全量 `users`/`modules`/`projects`/`products` 字典表，显著减少无效数据体积。
-
-### 2.4 多态响应归一化
-
-ZenTaoPHP 在认证失效或业务错误时经常返回 HTTP 200 HTML/JS 或 302 重定向。`normalizeResponse` 按优先级统一判定：
-
-1. **3xx 重定向**：跨源立即报 `SECURITY_CROSS_ORIGIN_REDIRECT`（退出码 `4`）；指向 `/user-login` 报 `SESSION_EXPIRED`（退出码 `3`）；指向 `/user-deny` 或包含 `m=user&f=deny` 报 `FORBIDDEN`（退出码 `4`）；在 `Reader.logout()` 中将同源跳转至登录页视为 `server_revoked: true`。
-2. **HTTP 200 登录与拒绝页检测**：命中登录表单、跳转目标包含 `user-login`/`f=login` 或缺少业务主 `<form>` 时判为 `SESSION_EXPIRED`；命中 `/user-deny` 或 `m=user&f=deny` 判为 `FORBIDDEN`。
-3. **JSON 业务错误**：解析 `{ result: "fail", message }`，经 `rejectMessage()` 按提示语义分别映射为 `SESSION_EXPIRED`、`FORBIDDEN`、`STATE_CONFLICT` 或默认 `VALIDATION_ERROR`，并提取字段列表与脱敏 `server_excerpt`。
-4. **HTML 内嵌 JS 提示**：匹配 `alert('...')` 与 `js::error('...')`（支持转义引号），同样交由 `rejectMessage()` 按提示文本映射为 `SESSION_EXPIRED`、`FORBIDDEN`、`STATE_CONFLICT`，默认映射为 `VALIDATION_ERROR`，附带脱敏后的 `server_excerpt`。
-5. **HTTP 状态码**：`401`→`3`、`403`→`4`、`404`→`5`、`429`/`5xx`→`7`（只读查询对 `429`/`5xx` 最多指数退避重试 2 次）。
-
-### 2.5 只读表单探测（`probe.ts`）
-
-`ztcli-read probe <module> <action> [id] [--entity task|bug]` 与 `ztcli-write` 写前预检共享 `parseForm` / `assertKnownFields`：
-
-- 依次尝试只读 GET `?onlybody=yes` 与完整表单页；
-- 提取表单控件名称、类型、默认值、`<select>` 合法选项与必填标记（按单列 `td -> prev("th.required")` 精准判定，避免双列表格误判）；
-- 将隐藏令牌与密码控件值脱敏为 `null`（仅暴露存在性）；
-- 识别不在内置字段白名单内的企业版自定义必填项并输出于 `unknown_required`；写入路径调用 `assertKnownFields()`，非空即抛出 `UNKNOWN_REQUIRED_CUSTOM_FIELD`（退出码 `2`）。
+- **单一配置 `~/.config/ztcli/config.json`**：目录 `0700`、文件 `0600`，通过 `packages/security/src/config.ts` 的 `ConfigSchema` 校验。支持 `base_url`（含 `http:`/`https:` 与可选子路径）、`default_account`、`default_output`、`allow_write`、`allow_auto_relogin`、`keep_alive`、`keep_alive_ttl`、`allowed_products`、`allowed_projects`、`allow_insecure_tls`、`session_store`。
+- **双模式会话存储（`packages/security/src/session.ts`）**：
+  - 优先写入系统密钥环（`ztcli.session.v1` 与可选 `ztcli.credential.v1`，按规范化的站点地址和账号存储，区分同域名下的部署子路径）；
+  - 系统密钥环不可用时自动降级为 `~/.config/ztcli/session.json`（`0600` 权限），不落盘密码。
+- **自动重新登录**（`apps/ztcli/src/auth.ts`、`packages/security/src/runtime.ts`）
+  - 当 `allow_auto_relogin` 为 `true`（默认），未传全局 `--no-refresh`，且系统密钥环已保存密码时，`createReader` 可以在缺少会话或读取时会话过期后自动重新登录。每个 `Reader` 最多触发一次，并发读取共享结果，写入使用 `reader.currentSid`，不重发业务 `POST`。
+  - 手动登录、退出和自动重新登录使用 `~/.config/ztcli/run/session.lock` 互斥。回收超时锁前检查持有者。无权探测进程时保留锁，只有确认持有者已退出或锁已损坏才回收。自动重新登录在锁内核对站点、账号与配置，可复用其他进程刚保存的会话。两次尝试至少间隔 30 秒。认证被拒时尝试清除已保存的密码和会话。若无法确认旧密码已清除，`clearLoginCredential` 会发出警告，并在站点与账号仍匹配时禁用通过密钥环自动重新登录。
+- **按需保活**（`apps/ztcli/src/keep-alive.ts`）
+  - `keep_alive` 默认开启。登录或已认证的业务命令成功后按需启动后台，更新最近业务活动时间，推迟下次检查和空闲截止时间。批量命令须全部成功才记录活动。空闲满 `keep_alive_ttl`（默认 2 小时）后进程退出。持续使用时没有固定运行时长上限。全局选项 `--no-keep-alive` 跳过本次自动启动和活动记录，已有进程不受影响。
+  - 保活与 `auth check` 都用 `Reader.check()` 请求 `/my-task-assignedTo-id_desc-0-1-1.json`，校验响应中的 `tasks`。保活只用现有会话。后台默认每 8 分钟检查一次，保活请求、`auth check`、`auth status` 和 `doctor` 均不算业务活动。
+  - 启动时在会话锁内检查 `~/.config/ztcli/run/keep-alive.json`，并发请求共用一个进程。联网预检成功也会记录活动。子进程独立于终端运行。每次自动启动新进程并保存状态后，仅向交互终端的标准错误流提示一次。自动启动或记录活动失败时仅发出警告，保留原业务结果。
+  - 状态文件保存进程号、运行标识、最近业务活动、检查结果与停止原因。`auth status`、`doctor` 通过 `data.keep_alive` 区分配置是否开启和进程是否运行。进程意外退出时，`readKeepAlive` 报告 `process_exited`。无法读取会话时只按站点和账号查找进程，状态查询用 `null` 表示会话未确认。
+  - `auth keep-alive start` 开启保活并立即检查一次，`auth keep-alive stop` 关闭保活并请求进程退出。两条命令均保存开关。`start --foreground` 用于前台诊断，不修改持久配置。注销、会话失效、更换会话、切换站点、账号或 TLS 设置时请求旧进程退出，保留开关设置。前台诊断按固定间隔检查，`--non-interactive` 需要显式的 `--duration`。
 
 ---
 
-## 3. 受限写入协议与安全控制（`@ztcli/protocol-write` / `@mrhegit/ztcli-write`）
+## 3. 只读协议、富文本与流式下载（`@ztcli/protocol-read`）
 
-`@ztcli/protocol-write` 由 5 个核心模块构成：`writer.ts`（写流程编排与表单映射）、`guard.ts`（策略作用域与写频控）、`dlp.ts`（出站敏感信息拦截）、`plans.ts`（状态锚点与一次性计划存根）、`audit.ts`（只追加哈希链审计日志）。`apps/ztcli-write/src/index.ts` 负责命令解析、UTF-8 文本输入管道（`--text`/`--work`、`--file`、`--stdin` 互斥并自动剥离 BOM）、强制全量 ACL 策略加载与结构化输出。
+### 3.1 路由、传输层与双层 JSON 解包
 
-### 3.1 禅道 4.1.3 写路径端点与表单字段映射
+- 请求地址由 `buildSiteUrl(config.base_url, path)` 拼接，统一支持根域名部署和子路径部署（如 `http://host/zentao`）。
+- 常态复用 Node.js 原生连接池；仅在配置了 `HTTPS_PROXY`/`HTTP_PROXY` 或 `allow_insecure_tls: true` 时通过 `createSafeDispatcher` 创建 `undici` `EnvHttpProxyAgent` / `Agent`。
+- 所有请求使用 `redirect: "manual"` 并校验同源重定向；JSON/HTML 响应体上限 `20 MiB`，默认请求超时 `15 s`；只读 GET 收到 `429` 或 `5xx` 时，等待一段时间后重试。
+- 禅道双层 JSON `{ status: "success", data: "<JSON字符串>", md5: "..." }` 先校验 `data` 原始 UTF-8 字节 MD5，再二次 `JSON.parse()` 并由 Zod v4 弱类型组合器解析为领域实体。
 
-所有写请求均以 `application/x-www-form-urlencoded; charset=UTF-8` 编码提交，附带 `Cookie: zentaosid=<sid>` 与 `X-Requested-With: XMLHttpRequest`：
+### 列表范围和分页
 
-| CLI 子命令    | 策略动作名    | 写前表单探测路径                                 | POST 提交端点                                   | 前置状态条件                    | 提交表单字段映射                                                                                                               | 写后回读核验依据                                        |
-| ------------- | ------------- | ------------------------------------------------ | ----------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| `comment`     | `comment`     | `probe(entity, "view", id)`                      | `/action-comment-{task\|bug}-{id}.json`         | 实体存在且命中作用域            | `comment`                                                                                                                      | 最新历史记录 ID 递增、历史条数增加或编辑时间变化        |
-| `task start`  | `task.start`  | `probe("task", "start", id)`                     | `/task-start-{id}.json`                         | `detail.status === "wait"`      | `consumed`、`left`、`realStarted`、`comment?`、可选隐藏 `uid`                                                                  | `status === "doing"`、状态变化、`left` 变化或编辑时间变 |
-| `effort add`  | `effort.add`  | `probe("effort", "createForObject", id, entity)` | `/effort-createForObject-{task\|bug}-{id}.json` | 实体存在且命中作用域            | `id[]`、`dates[]`、`consumed[]`、`left[]`（任务必填；缺陷可选，无该控件时不提交）、`work[]`、`objectType[]`、`objectID[]`      | `efforts.length` 增加、`consumed`/`left` 或编辑时间变化 |
-| `task finish` | `task.finish` | `probe("task", "finish", id)`                    | `/task-finish-{id}.json`                        | 非 `done` / `closed` / `cancel` | `currentConsumed`、`consumed`（原已消耗 + 本次消耗，4 位小数精度）、`assignedTo`、`finishedDate`、`comment?`、可选 `uid`       | `status === "done"`、`consumed` 变化或编辑时间变化      |
-| `bug resolve` | `bug.resolve` | `probe("bug", "resolve", id)`                    | `/bug-resolve-{id}.json`                        | `detail.status === "active"`    | `resolution`、`resolvedBuild?`（`fixed` 或表单必填时必传）、`resolvedDate`、`duplicateBug?`、`assignedTo?`、`comment?`、`uid?` | `status === "resolved"`、状态变化或编辑时间变化         |
+个人列表使用 `my` 角色视图。项目任务、产品缺陷和研发需求分别使用 `project-task`、`bug-browse`、`product-browse`。任务和缺陷使用 `all`，研发需求使用 `allstory`。这三个视图都按编号降序读取。列表查询只发送 GET，筛选在客户端完成，避免多个进程通过 `search-buildQuery` 覆盖同一会话的搜索条件。禅道仍可能在会话中保存最近浏览的位置。
 
-- **隐藏 `uid` 与默认日期字段处理**：`task.start`、`task.finish` 与 `bug.resolve` 表单中若探测到非敏感隐藏控件 `uid`，优先使用表单默认值，否则使用由 `plan_digest` 派生的确定性 16 位十六进制标识（`planDigest.slice(7, 23)`）；`realStarted`、`finishedDate`、`resolvedDate` 优先使用表单默认值，缺省时回退本地日期/时间。
-- **下拉枚举、指派人与 `comment` 探测**：`bug.resolve` 根据实时 `formProbe` 校验 `resolution` 与 `resolvedBuild` 是否位于 `<select>` 可选值内；`task.finish` 与 `bug.resolve` 未显式传 `--assigned-to` 时，依次回退表单默认 `assignedTo`、实体创建人（`detail.opened_by.account`）及当前登录账号（`task.finish`）。`comment` 探测优先匹配 `form[action*="action-comment"]`，在视图页未渲染独立评论表单时允许降级跳过自定义字段依赖。
+项目和产品目录读取 `projectStats`、`productStats`。项目成员来自 `project-team` 的 `teamMembers`，版本来自 `project-build` 按产品分组的 `projectBuilds` 或 `product-build` 的 `builds`。模块取自研发需求列表的 `modules`，忽略编号 0 的根节点。响应中顶层编号和嵌套对象编号至少提供一处。任一编号与请求不符时，客户端拒绝使用该结果。
 
-### 3.2 写入前预览与提交生命周期
+测试用例从 `testcase-browse` 和 `testcase-view` 读取。版本详情使用 `build-view-<id>.html`，因为 12.5.3 的 JSON 接口可能返回 `data: false`。解析时核对版本编号，读取版本名称、日期、描述、可见的关联需求和缺陷。若页面中的关联总数大于解析出的条数，CLI 保留 `story_total`、`bug_total` 并告警。
 
-1. **预览阶段（`executeWritePreview`，退出码 `9`）**：
-   - `prepareWrite()` 依次执行：参数基础校验 → `assertWritePolicyEnabled`（开关与动作白名单；拒绝时审计摘要固定写 `[策略拒绝，原文未记录]`）→ `scanOutboundDlp`（出站 DLP 扫描）→ 只读拉取目标实体 `reader.detail()` 与状态锚点提取 → `assertWriteEntityScope`（产品/项目黑名单、显式白名单及双白名单同时配置时的 AND 校验、指派人约束）→ `probeActionForm` + `assertKnownFields`（表单探测与未知必填检查）→ 构建表单载荷、副作用警告与 `plan_digest`；
-   - `savePlanStub()` 在 `withSessionLock` 内校验目录安全性、惰性清理过期超过 24 小时的旧存根并原子写入 `~/.config/ztcli/plans/<hex>.json`（`0600` 权限，有效期 `policy.plan_ttl_seconds`，默认 300 秒，`consumed: false`）；
-   - 输出 `WritePreviewResult`（含 `plan_digest`、`expires_at`、`state_anchor`、`endpoint`、`payload`、`form_probe`、`side_effect_warnings`、`apply_command`），进程退出码固定为 `9`。
-2. **提交阶段（`executeWriteApply`，退出码 `0`）**：
-   - 校验 `--if-match` 格式并重新运行 `prepareWrite()` 获取实时实体状态与实时 `plan_digest`；
-   - `verifyPlanStub()` 校验存根存在、未消费、未过期且 `liveDigest === ifMatchDigest`；
-   - `assertTlsStrict()` 校验 TLS 1.2+ 与证书校验启用；
-   - 在同一 `withSessionLock` 临界区内先检查写频控（`~/.config/ztcli/run/write-rate.json`，不写盘）→ 二次核验并原子消费计划存根（`consumed: true`）→ 写入频控计数，避免频控失败误烧存根或并发双提交；
-   - 写入 `phase: "pre_commit"` 审计记录；
-   - 实时调用惰性 `getSid()` 获取最新会话标识（确保写前自动刷新后的新 `sid` 生效），通过 `createSafeDispatcher(policy)` 发起单次非幂等 `POST`（`redirect: "manual"`，超时 `15000 ms`，响应体上限 `2 MiB`，严禁自动重试）。响应校验识别同源 302 重定向与旧版禅道 `<script>` 内的同源刷新/跳转脚本，将 `/user-deny` 映射为 `FORBIDDEN`（退出码 `4`），拦截跨站重定向/脚本跳转（`SECURITY_CROSS_ORIGIN_REDIRECT`）及登录跳转（`SESSION_EXPIRED`）；
-   - 网络异常、超时或响应读取异常立即记录 `phase: "unknown"` 审计并抛出 `WRITE_RESULT_UNKNOWN`（退出码 `8`，`retryable: false, requires_human: true`）；
-   - POST 成功后通过 `reader.detail()` 回读最新实体状态，比对 `verifyReadbackChanged()` 生成 `readback_verified`，写入 `phase: "post_commit"` 审计并返回 `WriteApplyResult`（回读失败同样转 `WRITE_RESULT_UNKNOWN`）。
+个人工时使用 `my-effort-all-date_desc-0-<limit>-<page>.json`。指定任务或缺陷时先读详情，若没有工时字段则用 GET 查询 `effort-createForObject` 的明细。仅在可选工时接口返回空响应或 HTTP 404 时判定该接口不可用。原单据不存在仍返回 `NOT_FOUND`。缺少工时模块时，任务可通过 `task-recordEstimate` 的 `estimates` 获取工时。缺少能力时返回 `CAPABILITY_UNSUPPORTED`，避免将未读取的数据算成零。
 
-### 3.3 状态锚点与计划摘要规范（`plans.ts`）
+当父子任务或父子需求出现在同一页时，禅道会把子项放入父项的 `children`。项目任务和产品需求列表会先将这些子项展开，再按编号降序排列。这样同一批单据在不同页长下使用相同的统计口径。
 
-- `StateAnchor` 包含 6 个字段：`{ status, version, last_edited_date, assigned_to, consumed, left }`。
-- `pre_state_hash = "sha256:" + sha256(canonicalJson(state_anchor))`。
-- `plan_digest = "sha256:" + sha256(canonicalJson({ v: 1, origin, account, action, entity_type, entity_id, state_anchor, payload }))`。
-- `canonicalJson()` 对对象键按字典序稳定排序并剥离 `undefined` 属性，确保跨平台与不同参数顺序下摘要完全一致。
+`--all` 适用于单据、测试用例、产品、项目和个人工时列表。客户端保持请求页长不变，按服务端页数、记录总数或实际页长判断是否还有下一页，按单号去重。自动翻页遇到页码回退时保留此前的记录，标记结果不完整。手动指定页码时，返回页码不符会报错。扫描上限按筛选前的原始条目计算。最后一页超出上限时，只处理上限以内的条目。`--date-field opened|edited` 分别比较 `opened_date` 或 `last_edited_date` 的日期部分，工时比较日志日期，包含起止日。编号顺序不能保证创建日期严格递增，因此客户端不会依据某一条记录的日期停止翻页。从第一页读到末页后，若唯一编号数与服务端总数不符，`complete` 为 `false`，并在 `meta.warnings` 说明原因。
 
-### 3.4 出站敏感信息防泄露（`dlp.ts`）
+单据详情的 `--related` 从本次响应提取一层任务、需求、缺陷和用例摘要。若服务端只提供编号，标题或状态可以为空。任务和缺陷的 `--full` 或显式选中的 `story`、`story_version_drift` 可另读关联需求详情。`story_version_drift` 在未比较或版本号缺失时为 `null`，一致为 `false`，不一致为 `true`。精简详情不做无关正文、历史和图片转换。`--fields images` 会处理历史记录中的图片，历史条数受 `--history-limit` 限制。
 
-- 策略强制 `dlp.enabled: true`，扫描前先剥离零宽字符（`U+200B–200F`、`U+202A–202E`、`U+2060–2069`、`U+FEFF`、`U+E0000–E007F` 等）与变体选择符。
-- 规则集合包含：云厂商与平台密钥（`cloud_aws_key`、`cloud_aliyun_key`、`cloud_tencent_key`、`platform_github_token`、`platform_ai_key`、`im_webhook_token`）、会话与私钥（`auth_bearer_token`、`auth_jwt`、`auth_zentaosid`、`private_key_block`）、数据库与中间件连接串（`db_connection_string`）、HTTP/HTTPS URL 凭据（`http_url_credentials`）、URL 查询串令牌（`url_query_secret`）、`.env` 风格与行内 JSON/KV 敏感凭据、高熵字符串（`high_entropy_secret`，长度 `>= 24` 且含大小写字母与数字、香农熵 `>= entropy_threshold`，豁免 URL、路径与 40 位十六进制 Git commit hash）、出站总字节数上限（`max_text_bytes_exceeded`）与 Markdown 围栏代码块字节数上限（`max_code_block_bytes_exceeded`）。
-- 用户自定义规则（`custom_blocked_patterns`）先经静态复杂度检查（限制长度 `<= 256`、禁止反向引用与嵌套/多层括号量词），再在 `node:vm` `runInNewContext` 中以 `100 ms` 超时隔离运行；异常或超时按默认拒绝记为 `custom_pattern_unsafe_<i>` 拦截。
+### 3.2 多态响应归一化与表单探测
 
-### 3.5 只追加哈希链审计日志规范（`audit.ts` & `verifyAudit`）
+- `normalizeResponse` 统一识别 3xx 重定向、HTTP 200 登录页、权限拒绝页（`/user-deny`）、顶层 JS `confirm(...)`（映射为 `STATE_CONFLICT`）与顶层 `alert(...)` / `{ result: "fail" }` 业务错误。
+- `parseForm` 提取控件类型、必填标记、`disabled`、`multiple`、默认值、`raw_default_value`（供编辑基线使用）、`form_action`、`enctype` 与 `unknown_required`；隐藏字段自动过滤密码与敏感键，`extractFormCsrfTokens` 仅在内存态提取防伪令牌用于提交。
 
-- **存储位置与写入方式**：活跃日志位于 `~/.config/ztcli/audit.jsonl`（`0600` 权限），每次写入在 `withSessionLock` 保护下校验目录与属主，按文件尾 8 KiB 分块倒读末行获取前序哈希，再以 `O_APPEND | O_CREAT | O_WRONLY`（POSIX 下追加 `O_NOFOLLOW`）追加一行 JSONL 并调用 `handle.datasync()`。
-- **轮转与只读归档**：当 `audit.jsonl` 体积达到 `10 MiB` 时，自动重命名为当月归档文件 `audit-YYYYMM.jsonl` 并设置 `0400` 只读权限；同月多次达到上限时按递增序号归档为 `audit-YYYYMM-001.jsonl`、`audit-YYYYMM-002.jsonl`，绝不覆盖已有归档以确保跨文件哈希链连续。
-- **记录结构（`AuditRecord`）**：
+### 3.3 富文本处理与流式附件下载
 
-  ```json
-  {
-    "ts": "2026-12-15T08:11:00.000Z",
-    "event_id": "550e8400-e29b-41d4-a716-446655440000",
-    "phase": "post_commit",
-    "actor": { "account": "demo", "os_user": "dev", "pid": 12345, "ppid": 12000 },
-    "target": { "origin": "https://zentao.example.invalid", "entity_type": "task", "entity_id": 1001, "action": "effort.add" },
-    "plan_digest": "sha256:...",
-    "pre_state_hash": "sha256:...",
-    "payload_summary": { "bytes": 184, "fields": ["dates[]", "consumed[]", "left[]", "work[]", "objectType[]", "objectID[]"], "redacted_preview": "完成接口参数校验与单元测试" },
-    "result": { "ok": true, "exit_code": 0, "http_status": 200, "readback_verified": true, "error_code": null },
-    "prev_hash": "<64位前序哈希或64个0>",
-    "entry_hash": "<sha256(prev_hash + canonicalJson(bodyWithoutHash))>"
-  }
-  ```
-
-- **链式摘要公式**：首条记录的 `prev_hash` 为 64 个 `"0"`；后续每条记录（跨月归档文件亦连续）均计算 `entry_hash = sha256Hex(prev_hash + canonicalJson(bodyWithoutHash))`。`phase` 取值覆盖 `"pre_commit"`、`"post_commit"`、`"denied"` 与 `"unknown"`。
-- **只读校验**：`@ztcli/security` 的 `verifyAudit()` 按归档月份升序、活跃 `audit.jsonl` 置后的顺序逐行重算哈希并验证连续性；无审计文件时返回 `status: "not_initialized"`，存在合法记录时返回 `status: "verified"`、`files_checked` 与 `entries`，遇截断、空文件或摘要不匹配立即抛出 `PROTOCOL_INTEGRITY_ERROR`（退出码 `1`）。
+- **富文本清洗（`richtext.ts`）**：通过 `cheerio` 移除 `<script>`/`<style>` 和危险协议，放行 `http://`/`https://` 链接并剥离 URL 中的 `zentaosid`；简单表格转为 GFM 管道表，含 `rowspan`/`colspan` 的复杂表格保留清洗后的 HTML `<table>`。
+- **正文图片下载**：自动提取内联 Base64 图片，使用 `--images` 时按并发度 `3` 下载同源远程图片，不向第三方域名发送 Cookie；单张下载失败仅记录 `warnings` 不中断正文返回。
+- **流式附件下载**。仅对响应头设置 30 秒超时。客户端将响应体写入临时文件并同步计算 SHA-256，完成后通过硬链接创建目标文件。文件系统不支持硬链接时使用排他复制。遇到重名时追加序号，避免并发下载相互覆盖。普通附件不限制类型和大小。正文远程图片读入内存，单张上限为 20 MiB。
+- `file download --all` 先读取指定任务、缺陷或需求的附件清单，按附件编号去重，再逐件流式下载。单件失败时停止后续下载，保留已保存的文件。
 
 ---
 
-## 4. 富文本与附件处理
+## 4. 写入协议引擎（`@ztcli/protocol-write`）
 
-### 4.1 HTML 清洗与混合表格转换
+### 4.1 模块划分与执行流程
 
-`packages/protocol-read/src/richtext.ts` 使用 `cheerio` 与模块级复用的 `TurndownService`：
+`packages/protocol-write/src/` 按职责拆分为：
 
-- 预处理移除 `<script>`、`<style>`、`<iframe>`、`<object>`、`<embed>`、`<svg>`、`<form>` 等危险标签，清理事件属性与非 HTTPS 链接。
-- **简单表格**（无合并单元格与嵌套块元素）转为标准 GFM 管道表。
-- **复杂合并表格**（含 `colspan`/`rowspan > 1` 或嵌套块元素）保留白名单清洗后的精简安全 HTML `<table>`（仅留结构标签与 `colspan`/`rowspan` 属性），确保多列联动规则在模型阅读时不丢失行列对应关系。
+- `engine.ts`：统一入口 `executeWrite(config, account, getSid, reader, input, { dryRun, workspaceDir })`；
+- `handlers/{core-actions,workflow,create,edit,lifecycle,story,registry}.ts`：29 项写动作处理器；
+- `guard.ts`：`allow_write` 开关、`allowed_products`/`allowed_projects` 可选范围校验、`mailto` 清洗去重；
+- `merge.ts`：编辑表单基线合并与系统流程字段保护；
+- `markdown-to-html.ts`：受控 HTML 标签编译与协议校验；
+- `attachments.ts`：普通附件预检通过 `stat.size` 和最多 64 KiB 文件头获取大小与类型。正文 JPEG 图片按段读取尺寸，跳过较大的 EXIF 和 ICC 数据。
+- `transport.ts`：`resolveSafeEndpoint`、URL 编码与 `multipart/form-data` 提交、响应解析与新建编号提取。
 
-### 4.2 图片提取与外链拦截降级
+执行链路：
 
-- 无论是否传 `--images`，正文内 `data:image/...;base64,...` 内联图片均会强制解码、校验魔数与尺寸后写入受控临时文件，原文替换为 `[原型图 #N -> img-N]`。
-- 支持同源 `/file-read-{id}.{html|png|jpe?g|gif|webp}` 保留原始后缀及旧版 `{id.ext}` 占位符，受限策略下按数字编号核对当前实体附件列表。
-- 跨站或非白名单 `<img>` 不中断正文解析，而是禁止下载并记录 `downloaded: false`、`blocked_reason`，正文替换为拦截占位符并在 `meta.warnings` 输出 `IMAGE_BLOCKED` 警告。
-- `nearby_heading` 优先取前序 `h1–h6`，无标题标签时回退提取最近前序短 `<strong>`/`<b>` 段落文本。
+1. **参数与配置校验**：调用对应 handler 的 `validateInput` 与 `assertWriteEnabled(config)`。
+2. **写前准备（`handler.prepare`）**：未配置产品/项目范围限制时并发执行详情拉取、表单探测与本地附件预检（仅读文件头 64 KiB 识别 MIME 与 `stat.size`，避免 `--dry-run` 整文件读入大附件）；`comment` 与 `file.upload` 跳过冗余详情请求；有范围限制时先核对任务所属项目、缺陷或需求所属产品。编辑保留表单已选的原值，不允许选用被禁用的选项。
+3. **预检返回（`--dry-run`）**：预检与提交使用相同的写入开关和范围限制。合并表单后再次核对实际提交的项目和产品。命令行、规格文件和表单地址中明确给出的目标编号必须一致。预检通过后返回 `WriteResult`（含 `endpoint`、`payload`、`field_diffs`、`batch_summary`、`attachments`、`inline_images`、`warnings`），退出码 `0`，不发送写请求、不整文件读取附件。
+4. **提交业务表单**。每张单据的主表单只提交一次。普通表单超时为 15 秒，multipart 请求为 120 秒。响应上限为 20 MiB，手动检查重定向，业务 POST 不自动重试。启用 `--upload-images` 后，先用同一 `uid` 分别上传本地图片，将正文标记替换为服务器返回的站内路径，再用这个 `uid` 提交主表单。图片和主表单没有共同的回滚机制。
+5. **结果核对**。仅创建类操作在 POST 前读取本人最新创建编号，读取失败即停止。提交后按需分页读取本人新增记录，核对创建人、项目或产品、标题和指派人，区分明确指派与未指派。任务还核对父任务、关联需求与预计工时，排除继承已耗工时的自动克隆。逐行唯一匹配并与响应编号核对后，单条返回 `created_id`，批量按输入顺序返回 `created_ids`。独立上传复用编辑接口，保留原单据 `entity_id` 和附件摘要。
+6. **错误分类**。同名提示指向已有单据时返回 `STATE_CONFLICT`。业务 POST 后遇到维护页、未识别的跳转、仅包含取消函数的表单、5xx、空响应、无法解析或完整性校验失败，或新增编号不能唯一核实时返回 `WRITE_RESULT_UNKNOWN`，不重发。预检不读取创建编号基线。
 
-### 4.3 附件下载与中文文件名解码
+### 4.2 增量编辑基线合并与双版本工时适配
 
-- `saveFileAttachment` 允许安全图片与常见办公文档、文本日志与压缩包（单文件上限 `10 MiB`、`0600` 权限），按扩展名与文件魔数拒绝 `.exe`/`.bat`/`.cmd`/`.ps1`/`.sh`/`.js`/`.html`/`.svg` 及 PE/ELF/Mach-O/脚本头载荷。
-- 文件名优先按 RFC 5987 `filename*=UTF-8''...` 解码，遇 UTF-8 替换符时使用 Node 原生 `TextDecoder("gb18030")` 兼容旧版中文编码，并清洗路径穿越与 Windows 保留设备名。
-
----
-
-## 5. 输出契约、超长内容处理与退出码
-
-### 5.1 统一 JSON 信封与流分离
-
-- `-o json` 下 `stdout` 仅输出单个合法 JSON（全部字段为 `snake_case`），告警、自动刷新提示与交互提示一律写入 `stderr`：
-
-  ```json
-  {
-    "schema_version": "1.0",
-    "ok": true,
-    "meta": {
-      "command": "...",
-      "mode": "read | preview | apply",
-      "spilled": false,
-      "session_refreshed": false,
-      "warnings": [],
-      "next_command": null,
-      "audit_id": null
-    },
-    "data": {},
-    "error": null
-  }
-  ```
-
-- 失败时 `error` 包含 `code`、`message`、`details`、`retryable`、`requires_human`、`remediation` 与顶层 `server_excerpt`。`retryable: true` 严格限定为 `meta.mode === "read"`、退出码 `7`、非 `CIRCUIT_OPEN` 且非 `ztcli-read auth`（写端 5xx/429 及认证错误均为 `retryable: false`）；当 `details.file` 指向 `runtime-state.json` 或 `write-rate.json` 时，恢复提示直接指向对应状态文件而非 `policy.json`；写端返回退出码 `8` 时强制固定 `retryable: false` 与 `requires_human: true`。
-- Markdown/表格视图（`-o md` / `-o table`）按实体整块包裹 `<untrusted_zentao_data>` 边界，保留内容内伪造闭合标签的转义处理；`-o json` 维持字段级不可信标签包裹。
-
-### 5.2 超长内容自动写入文件（Spill-to-File）
-
-- 当 `ztcli-read` 序列化输出超过 `meta.budget_bytes`（默认 `16384`，上限 `65536`）时，完整正文原子写入 `spill.md`（Markdown/表格模式，并向 `stderr` 输出一行路径提示）或 `spill.json`（JSON 模式），复用 `--image-dir` 指定的目录；`stdout` 输出 `< 3 KiB` 的结构化摘要（含 `meta.spill_path`、`meta.spill_lines`、`data.sections` 与图片元数据），超出摘要阈值时按优先级裁切次要目录，优先保留 `spill_path` 与图片清单线索。
-
-### 5.3 退出码与错误码映射表（0～9）
-
-| 退出码 | 类别                                                   | 对应 `error.code`                                                                                                                                          |
-| -----: | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|    `0` | 成功（只读查询成功、空列表或写提交并回读完成）         | —                                                                                                                                                          |
-|    `1` | 内部错误 / 协议解析、MD5 校验或审计哈希链校验失败      | `INTERNAL_ERROR`、`PROTOCOL_INTEGRITY_ERROR`、`PROTOCOL_PARSE_ERROR`                                                                                       |
-|    `2` | 参数错误 / 缺 `--if-match` / 非法配置 / 未知必填字段   | `INVALID_ARGUMENT`、`EMPTY_INPUT`、`VALIDATION_ERROR`、`IF_MATCH_REQUIRED`、`CONFIG_FORBIDDEN_KEY`、`SKILL_TARGET_EXISTS`、`UNKNOWN_REQUIRED_CUSTOM_FIELD` |
-|    `3` | 认证缺失 / 会话过期 / 非交互终端登录                   | `AUTH_REQUIRED`、`SESSION_EXPIRED`                                                                                                                         |
-|    `4` | 策略无效或拒绝 / DLP 拦截 / 跨源重定向 / 未忽略目录    | `POLICY_INVALID`、`POLICY_DENIED`、`DLP_BLOCKED`、`SECURITY_CROSS_ORIGIN_REDIRECT`、`GITIGNORE_MISSING`、`FORBIDDEN`                                       |
-|    `5` | 目标实体不存在                                         | `NOT_FOUND`                                                                                                                                                |
-|    `6` | 状态冲突 / 预演摘要不匹配 / 计划已过期                 | `STATE_CONFLICT`、`IF_MATCH_MISMATCH`、`PLAN_EXPIRED`                                                                                                      |
-|    `7` | 网络错误 / 读或写限流 / 熔断冷却 / 服务端 5xx          | `NETWORK_ERROR`、`RATE_LIMITED`、`CIRCUIT_OPEN`、`SERVER_ERROR`                                                                                            |
-|    `8` | 非幂等写入结果未知（严禁自动重试，须人工核对）         | `WRITE_RESULT_UNKNOWN`                                                                                                                                     |
-|    `9` | 写入前预览完成（`ok: true`，尚未提交，等待确认后提交） | —                                                                                                                                                          |
+- **增量编辑（`merge.ts`）**：禅道旧版编辑接口采用全量表单提交。`buildMergedEditPayload` 以实时表单基线为准，仅覆盖用户指定的字段；未修改的可编辑字段保留表单原值。任务描述、缺陷重现步骤、需求描述和验收标准在表单中缺失或禁用时不提交，明确请求修改这些字段则报错。富文本默认采用 `append` 模式（可选 `replace`），保留原有合并表格与图片引用。
+- 开源版 12.5.3 使用隐藏字段 `consumed` 提交累计工时。编辑任务或单独上传附件时，客户端保留表单中的累计工时，避免服务端将缺失值按零处理。
+- **提交响应**。开源版 12.5.3 评论成功时返回独立的父窗口刷新脚本。普通表单内的取消函数不能确认提交。创建任务后，明确成功的 JSON 可以指向项目需求列表，返回新编号前仍须读取本人创建列表。
+- **双版本工时适配**：企业版 4.1.3 使用 `effort add`（`task estimate` 收到指向 `effort-createForObject` 的 302 跳转时返回 `CAPABILITY_UNSUPPORTED` 提示改用 `effort add`）；开源版 12.5.x 使用 `task estimate`（`effort add` 遇 404 或空页时返回 `CAPABILITY_UNSUPPORTED` 提示改用 `task estimate`）。
+- **需求操作**。`story edit` 修改属性，保留表单提供的未修改字段。标题或内容变更经 `story change` 处理。`story assign` 核对表单状态再指派。`story activate` 仅处理已关闭的需求，目标状态默认为 `active`。
+- **本地草稿**。`draft effort` 和 `draft resolve` 从 Git 读取最多 30 个非合并提交及 `--numstat -z` 统计，将 `commits`、`committed`、`working_tree`、`base` 和 `since` 写入 `evidence`。`--since` 与 `--base` 互斥，指定基线时已提交统计取基线至 HEAD 的净变化。默认不查询禅道，显式使用 `--check-story` 才读取单据和关联需求并输出 `story_check`。
 
 ---
 
-## 6. 会话、锁、限流与策略架构
+## 5. 输出契约与退出码
 
-- **受保护目录 `~/.config/ztcli/` 与运行态子目录 `run/`**：
-  - 根配置目录 `~/.config/ztcli/` 仅存放长期受控文件：`policy.json`（只读权限）、`config.json`、`plans/<hex>.json`（一次性写预览存根）与 `audit.jsonl` / `audit-YYYYMM[-NNN].jsonl`（只追加哈希链审计日志）；
-  - 易变运行态文件统一隔离存放于 `~/.config/ztcli/run/`（由 `ensureRunDirectory()` 以 `0700` 创建并每次校验非符号链接）：`session.lock`、`runtime-state.json`（读限流与熔断冷却）、`acl-cache.json`（Windows 只读查询 ACL 缓存）与 `write-rate.json`（写频控）。由于子目录内的频繁读写不推进父目录 `configDir.ctimeNs`，Windows 跨命令 ACL 缓存可在不削弱 `dir_ino`/`dir_ctime_ns` 校验的前提下稳定命中。
-- **双条目凭据与会话存储**：`@napi-rs/keyring`（Linux 显式指定 `store: "secret-service"`）以 `origin|account` 隔离存储两条记录，单条均强制校验 `<= 1024 B` UTF-8（兼容 Windows Credential Manager `2560 B` 上限）：
-  1. `ztcli.session.v1`：保存 `sid`、`issued_at`、`last_refreshed_at` 与 `expires_at`；系统凭据库模式下不因超过本地 8 小时提前淘汰，以禅道服务端有效性为准；
-  2. `ztcli.credential.v1`：在策略启用 `session_refresh.enabled` 且未使用 `--no-save-password` 时保存账号密码，仅用于会话失效后的受控自动刷新登录。Linux 无 Secret Service 时仅在交互终端经人工同意后降级至 `$XDG_RUNTIME_DIR` 或 `/dev/shm` 的 `0600` 文件，且绝不保存密码、仍严格执行 8 小时本地过期清理。
-- **自动刷新登录与并发去重**：`Reader` 在 `detail`/`list`/`check`/`probe`/`file` 中统一捕获 `SESSION_EXPIRED`（`logout` 与写 `POST` 发送后不触发刷新），每进程最多刷新一次；`tryAutoRefreshSession` 在 `withSessionLock`（等待上限 16s）内先复查最新会话，若并发进程已写入新 `sid` 则直接复用而不重复登录。认证拒绝立即清除保存的密码与会话并记录冷却时间；网络/5xx 瞬时失败保留密码且不计入 `auth_failures`。
-- **Windows ACL 校验策略**：Windows 下每次加载策略均同步检查文件类型、硬链接数与只读属性。日常只读查询在首次通过完整 PowerShell ACL 校验后原子写入 `run/acl-cache.json`（记录 `configDir` 与 `policy.json` 的 `ino`、`ctimeNs`、`mtimeNs`、`size` 与 `policy.json` SHA-256，有效期 30 分钟），任意指纹失配立即回退完整校验；`ztcli-read` 的 `doctor`、`auth login`、`auth logout` 以及 **`ztcli-write` 的全部命令**（`forceAclCheck: true`）始终跳过缓存并强制执行完整 ACL 校验。
-- **并发与限流**：`withSessionLock` 使用 `AsyncLocalStorage` 支持同调用链可重入，覆盖登录/注销、自动刷新、写计划存根消费、写频控更新与审计日志追加等短临界区；读端默认限流 `5 req/s`、突发 `10`，写端按 `run/write-rate.json` 独立控制；`doctor` 与 `auth status` 无锁只读。
-- **Skill 语义化版本校验**：`skill.manifest.json` 声明 `skill_version`、`min_cli_version` 与 `max_cli_major`，`doctor` 按 `min_cli_version <= cli` 且 `cli_major <= max_cli_major`（兼容 SemVer 2.0.0 预发布后缀）校验宿主已安装 Skill 的 `compatible` 与 `update_available`。
+- 统一 JSON 结构 `{ schema_version: "1.0", ok, meta, data, error }`，全部字段使用 `snake_case`。
+- 失败时 `error` 包含 `code`、`message`、`details`、`retryable`、`requires_human`、`remediation`、`server_excerpt`。`retryable: true` 仅适用于只读查询（非 `auth` 命令）且退出码为 `7` 的错误；写操作失败固定为 `retryable: false`。
+- **多编号命令**。任务、缺陷、需求的 `view` 与任务、缺陷的 `edit`、`assign`、`close` 共享按编号顺序执行的逻辑。每次最多 100 个不同编号，编号和详情字段在创建读取客户端前校验。成功项 `items` 保留 `id`、`data`、`warnings`，有历史分页时附 `pagination` 和 `next_command`。失败项 `errors` 包含 `id` 与错误字段。`summary` 中的 `requested`、`succeeded`、`failed` 均按单据计数。单据不存在或超出范围时继续。遇到认证或参数错误时停止，剩余编号列入 `skipped_ids`，不计入失败数。失败时 `ok` 为 `false`，优先使用退出码 8，其次为中止批次的错误，其他情况使用首个错误。批次不可整体重试。
+- 查询和多编号写入的默认输出预算为 16 KiB。部分只读命令支持 `--max-stdout-bytes`，最高 1048576 字节。多编号写入与预检采用固定预算，转存后保留批次 `summary` 和 `read_hint`。实际写入后若转存失败，客户端告警并在标准输出保留原结果。
+- 单据列表和目录转存后，摘要包含 `entity`、`count` 和 `read_hint`。调用方通过 `meta.spill_path` 读取文件。详情的 `--brief` 和 `--fields` 在转存前筛选输出字段。
+- 退出码覆盖 `0–8`，共 20 项 `ErrorCode`，定义于 `packages/domain/src/index.ts`。
 
 ---
 
-## 7. 自动化测试与静态检查架构
+## 6. 自动化测试与静态检查
 
-- **只读与安全契约单元测试**：位于 `tests/contract/{security,wire,richtext,scope}.test.ts`，基于 `tests/fixtures/legacy413/` 脱敏夹具验证策略校验、凭据边界、脱敏过滤、PHP 类型转换、合并表格、内联图剥离、安全附件校验与范围隔离。
-- **只读端到端回环测试**：位于 `tests/contract/e2e.test.ts`，通过本地 `127.0.0.1:0` HTTP 服务与预加载脚本 `tests/contract/loopback.mjs`、`keyring.mock.mjs` 驱动打包后的 `ztcli-read` 子进程，端到端验证认证与自动刷新、多态错误拦截、Git 分支推断、超长写入文件与 Skill 导出。
-- **受限写端到端与安全测试**：位于 `tests/contract/write.test.ts`，驱动打包后的 `ztcli-write` 子进程，覆盖全部 5 个写命令的预览（退出码 `9`）与提交（退出码 `0`）闭环、写后回读、UTF-8 `--file`/`--stdin` 输入、未知必填自定义字段拦截、`write_scope` 与指派人拒绝、DLP 规则与高熵/自定义正则超时阻断、`plan_digest` 并发冲突与一次性防重放、写频控、POST 断连不重试转 `WRITE_RESULT_UNKNOWN`（退出码 `8`）以及 `verifyAudit()` 哈希链校验。
-- **本地 Docker 12.5.3 容器联调配置**：[`tests/docker/docker-compose.zentao125.yml`](../tests/docker/docker-compose.zentao125.yml) 使用官方镜像 `easysoft/zentao:12.5.3` 与内置 MySQL，严格绑定本机 `127.0.0.1:18080:80`，仅用于本机开发与协议联调。
-- **静态与只读隔离校验**：`pnpm biome check .`（含 `scripts/read-transport.grit`）、`pnpm -r exec tsc --noEmit` 与 `pnpm verify:read`（`node scripts/verify-read-isolation.mjs`）共同验证代码质量、类型安全与只读隔离持续有效。
+- **契约与单元测试（`tests/contract/`）**：
+  - `security.test.ts`：配置校验、会话存储与降级、输出脱敏、文件名净化与敏感路径校验、Git 草稿统计；
+  - `keep-alive.test.ts` 覆盖前台计时、休眠唤醒、连续失败和 Ctrl+C 中断，并通过 CLI 验证后台启停、并发请求复用与空闲计时。
+  - `wire.test.ts`、`richtext.test.ts`、`scope.test.ts`：双层 JSON 与弱类型解析、富文本清洗与图片并发下载、表单探测、Git 推断与输出溢出；
+  - `write-protocol.test.ts`、`write.test.ts` 和 `e2e.test.ts` 覆盖写动作、表单基线合并、预检、附件和正文图片、批量结果及错误分类。
+  - `e2e.test.ts`：基于本地回环模拟服务驱动 `apps/ztcli/dist/ztcli.mjs`，验证读写命令、旧密码清理失败、自动重新登录开关和 `--no-refresh`。
+- **本地容器联调**：[`tests/docker/docker-compose.zentao125.yml`](../tests/docker/docker-compose.zentao125.yml) 使用 `easysoft/zentao:12.5.3`（绑定 `127.0.0.1:18080:80`）。
+- **质量检查**：`pnpm exec biome check .`、`pnpm -r exec tsc --noEmit`、`pnpm build` 与 `pnpm test`。

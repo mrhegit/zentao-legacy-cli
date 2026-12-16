@@ -1,79 +1,76 @@
 # 安全政策（Security Policy）
 
-## 1. 支持版本
+## 1. 支持版本与兼容范围
 
-| 版本    | 安全维护状态 |
-| ------- | ------------ |
-| `1.0.x` | 支持         |
+| 版本    | 目标禅道兼容范围                                             | 安全维护状态 |
+| ------- | ------------------------------------------------------------ | ------------ |
+| `1.0.x` | 禅道企业版 4.1.3 及对应开源版 12.5.x（其他版本不做额外保证） | 支持         |
 
-## 2. 双包职责隔离与只读静态校验
+## 2. 安全设计原则
 
-为降低 AI 编程客户端在读取外部单据时遭遇间接提示注入（Indirect Prompt Injection）所带来的风险，`zentao-legacy-cli` 将只读查询与受限写入拆分为两个独立 npm 包：
+`ztcli`（`@mrhegit/ztcli`）是运行在用户本机的命令行工具，其业务权限以禅道服务端账号权限为准。本工具仅在本机边界实施必要的最小安全措施，避免凭据泄露、跨站请求伪造、路径遍历和误操作，不重复实现服务端权限体系。
 
-- **独立只读包（`@mrhegit/ztcli-read` / `ztcli-read`）**：仅提供只读查询、附件下载、表单探测与本地草稿生成能力，依赖图中不包含 `@ztcli/protocol-write` 或任何业务写入逻辑。
-- **独立受限写包（`@mrhegit/ztcli-write` / `ztcli-write`）**：按需单独安装，仅支持 5 个低风险受限写动作（`comment`、`task.start`、`effort.add`、`task.finish`、`bug.resolve`），并且受独立策略开关、预演摘要、出站防泄露、频控与哈希链审计约束。
-- **只读包唯一 POST 路径**：`@mrhegit/ztcli-read` 全包仅允许 `GET`/`HEAD` 及唯一一处硬编码人工登录接口 `POST /user-login.json`（注销使用 `GET /user-logout.json`），不导出通用表单提交方法。
-- **自动化只读隔离校验**：
-  - `biome.json` 结合 `scripts/read-transport.grit` 在静态检查阶段拦截只读包内对 `@ztcli/protocol-write` 的导入、任意非登录 `fetch` 写入调用及 `process.getBuiltinModule` 等旁路调用；
-  - `scripts/verify-read-isolation.mjs` 在每次构建后校验依赖声明、`node:child_process` 与 `node:vm` 文件级白名单、禁止动态代码执行与 `getBuiltinModule`/`binding`/`_linkedBinding` 绕过，扫描打包产物 `apps/ztcli-read/dist/ztcli-read.mjs` 确认不含业务写路由与写入标识，并验证 `--help` 仅注册 10 个只读子命令白名单。
+## 3. 凭据管理与会话存储
 
-## 3. 凭据、会话与访问策略治理
+- **禁止命令行明文密码**：`ztcli auth login` 不提供 `--password` 参数，避免密码进入进程列表和 Shell 历史记录。支持交互终端隐藏回显输入，或在无交互环境通过 `--password-stdin` 从标准输入读取。
+- **凭据存储（系统密钥环 / 本地文件）**：
+  - 优先使用系统密钥环（`@napi-rs/keyring`，Linux 使用 `secret-service`），按规范化的站点地址（含部署子路径）和账号分别存储会话条目（`ztcli.session.v1`）与可选密码条目（`ztcli.credential.v1`）；
+  - 当系统密钥环不可用（例如无桌面 Linux、容器或 WSL）时，会话自动降级保存至 `~/.config/ztcli/session.json`（目录 `0700`、文件 `0600`），该模式不保存登录密码，也不自动重新登录；
+  - 会话标识（`zentaosid`）仅通过 `Cookie` 请求头发送，不放入 URL 查询参数。
+- **自动重新登录**。当本地会话缺失或服务端要求登录时，CLI 可使用系统密钥环里的密码重新登录，可能产生新的登录记录。单次命令加 `--no-refresh`，或用 `ztcli config set allow_auto_relogin false` 持续禁用。两者都不会删除密码、禁止手动登录或改变业务写入权限。只想保存会话时，用 `ztcli auth login --no-save-password`。
+  - 登录前在会话锁内复查站点、账号、会话与配置。两次自动重新登录至少间隔 30 秒。认证被拒时尝试清除已保存密码和会话，避免反复使用失效密码。
+  - 如果无法确认密钥环中的旧密码已清除，CLI 会发出警告。站点和账号仍匹配且允许通过密钥环自动重新登录时，CLI 会将 `allow_auto_relogin` 设为 `false`。请先在系统凭据库中核查该条目，再决定是否重新开启。
+  - 查询、预检和写入前读取表单都可能触发自动重新登录。业务 `POST` 返回会话失效时不会自动重新登录并重发。
+- **按需保活**。默认开启。登录或已认证的业务请求成功后，CLI 会按需启动后台进程。保活只使用现有会话，无需保存密码。定期读取“我的任务”需要相应权限，可能产生访问记录。服务端撤销会话、限制登录总时长或不因只读请求续期时，保活无法维持登录。
+  - 持续成功的业务请求会推迟退出，包括脚本和 Agent 的请求。默认空闲两小时后后台进程退出，保活检查本身不延长空闲时限。仅执行当次查询时，同时加 `--no-refresh --no-keep-alive`，禁止自动重新登录和本次启动或延长保活。已有进程仍可发出检查请求。要关闭保活，请运行 `ztcli auth keep-alive stop` 并用 `ztcli auth status` 核对。
+  - 注销、更换会话、会话失效或切换站点、账号或更改 TLS 验证设置时，旧进程停止，`keep_alive` 保留原值。本地 `~/.config/ztcli/run/keep-alive.json` 用站点地址和账号的组合哈希标识当前配置。文件记录进程号、会话签发时间和检查状态，不保存密码或会话标识。
 
-- **会话与可选凭据隔离存储**：`ztcli-read auth login` 仅限在独立交互终端（TTY）运行，不接受 `--password` 参数或管道输入。系统凭据库（`@napi-rs/keyring`，Linux 强制 `secret-service`）将短期会话（`ztcli.session.v1`）与可选登录密码（`ztcli.credential.v1`）分条目按 `origin|account` 绑定存储，单条编码严格 `<= 1024 B` UTF-8。会话标识仅通过 `Cookie` 请求头传递，禁止放入 URL 查询参数。
-- **受控自动刷新登录**：当 `policy.json` 中 `session_refresh.enabled` 为 `true`（默认）且系统凭据库保存了密码时，仅在只读请求或写前只读预检阶段服务端返回会话失效（`SESSION_EXPIRED`）时，在跨进程 `session.lock` 保护下复查并最多触发一次自动登录（默认最小刷新间隔 60 秒）；并发进程会复用已刷新的最新会话而不重复登录。写 `POST` 发送后严禁触发自动刷新重试。若自动刷新被禅道认证拒绝，立即删除已保存密码与会话以防账号锁定；若是网络或 5xx 瞬时异常，则保留已保存密码。不希望保存密码时可使用 `ztcli-read auth login --no-save-password` 或将 `session_refresh.enabled` 设为 `false`。
-- **无桌面 Linux / WSL2 显式降级**：当 Secret Service 不可用时，仅在交互终端经用户明确输入 `yes` 后使用 `$XDG_RUNTIME_DIR` 或 `/dev/shm` 受限目录保存会话（目录 `0700`、文件 `0600`，读写前通过 `lstat` 校验非符号链接与属主，超过 8 小时自动删除）；`tmpfs` 模式绝不保存登录密码。
-- **默认拒绝（Fail-Closed）的本地访问策略（`~/.config/ztcli/policy.json`）**：
-  - 默认 `allow_private_host: false`，锁定精确的外部 HTTPS 根域名 `allowed_host`，拒绝裸 IPv4/IPv6、单标签主机名、`.localhost`/`.local`/`.internal`/`.lan`/`.arpa` 后缀及跨站重定向，并在直连前通过 `assertSafeResolvedIp` 校验 DNS 解析返回的全部 IP（拒绝私网 RFC1918、CGNAT、ULA、回环与云元数据地址）；显式开启 `allow_private_host: true` 允许公司内网 HTTPS 站点时，在域名与 DNS 解析后仍永久拒绝本机回环（`127.0.0.0/8`、`::1`、`::ffff:127.0.0.0/104`、`0.0.0.0/8`、`localhost`）与链路本地/云元数据地址（`169.254.0.0/16`、`fe80::/10`、`fd00:ec2::254`、`100.100.100.200`）以及含 `user:pass@` 的 URL；
-  - Unix/macOS 强制要求当前用户独占 `0400` 权限；Windows 强制要求只读属性，并校验配置目录与策略文件的 NTFS ACL，仅放行 `{ 当前用户, S-1-5-18 (SYSTEM), S-1-5-32-544 (Administrators) }` 受控特权主体，拒绝非特权主体及异常拒绝规则；
-  - **Windows 写端强制完整 ACL 校验与运行态隔离**：运行态易变文件（`session.lock`、`runtime-state.json`、`acl-cache.json`、`write-rate.json`）隔离存放于 `~/.config/ztcli/run/`（`0700` 且校验非符号链接），避免修改父目录元数据，使日常只读查询可稳定复用带目录/文件 `inode`、`ctimeNs`、`mtimeNs` 与 `policy.json` SHA-256 指纹的 30 分钟校验缓存（`run/acl-cache.json`），任意指纹失配或过期立即回退完整校验；`ztcli-read` 的 `doctor`、`auth login`、`auth logout` 以及 **`ztcli-write` 的全部命令**（强制传入 `forceAclCheck: true`）均跳过缓存，每次执行完整 PowerShell ACL 校验；
-  - 禁止仓库配置 `.ztcli.json` 或命令行参数覆盖站点地址或注入认证字段。
-- **读限流与熔断保护**：内置本机令牌桶限流（5 req/s，突发 10）；连续 3 次请求异常暂停 30 秒，连续 2 次明确认证失败触发 10 分钟冷却暂停（网络或 5xx 异常不计入认证失败次数），降低触发禅道账号锁定的风险。
+## 4. 网络传输与同源校验
 
-## 4. 受限写入安全控制（`@mrhegit/ztcli-write` / `@ztcli/protocol-write`）
+- **站点绑定与同源校验**：配置文件 `~/.config/ztcli/config.json` 中的 `base_url` 支持 `http://` 和 `https://`（允许内网域名、内网 IP、回环地址与可选子路径），禁止 URL 内嵌用户名和密码、通配符主机名、查询参数及片段。
+- **跨源重定向拦截**：所有网络请求固定使用 `redirect: "manual"`。若服务端返回指向其他源站的重定向，请求立即中止并返回 `SECURITY_CROSS_ORIGIN_REDIRECT`（退出码 `4`），防止向第三方域名泄露 `zentaosid` Cookie。富文本图片下载同样仅对同源图片携带会话 Cookie。
+- **TLS 与代理配置**：默认启用 TLS 证书校验；如企业内网使用私有 CA，可通过环境变量 `NODE_EXTRA_CA_CERTS` 指定根证书，或按需在 `config.json` 中显式设置 `"allow_insecure_tls": true`。配置 `HTTPS_PROXY` / `HTTP_PROXY` 时通过 `undici` `EnvHttpProxyAgent` 转发请求。
+- 使用 `config set base_url` 或 `auth login --url` 更换站点（含部署子路径）时，新站点从首次连接起恢复 TLS 证书校验。登录失败会保留原站点配置。
+- **写请求不自动重试**。业务 `POST` 超时（普通表单 15 秒，附件上传 120 秒）、断连、5xx、空响应、响应校验失败或新增编号无法核实时，返回 `WRITE_RESULT_UNKNOWN`（退出码 `8`，`retryable: false`）。先只读核查服务端状态再决定后续操作。
+- **多编号写入**逐项执行。同一批中的每个目标都按单条规则校验范围和表单。部分失败不会撤销其他成功项，后续目标仍可能提交。处理 `data.errors` 前先核对 `data.items` 和结果未知的单据，勿自动重发整批。
 
-- **`write_scope` 最小权限作用域校验**：
-  - 策略默认 `write_scope.enabled: false`，未由人工显式启用时拒绝全部写入操作；
-  - 严格校对 `allowed_write_actions` 白名单（仅可从 `comment`、`task.start`、`effort.add`、`task.finish`、`bug.resolve` 5 项动作中选择）；
-  - 实体归属校验同时遵循 `read_scope.blocked_products` / `blocked_projects` 黑名单与 `write_scope.allowed_products` / `allowed_projects` 显式白名单；当同时配置两项白名单且实体同时具备产品与项目归属时，采用 AND 校验（两项均须命中）；
-  - 默认启用 `only_assigned_to_me: true`，仅允许修改当前指派给登录账号本人的任务或缺陷；
-  - 任意策略拒绝均写入 `phase: "denied"` 审计记录并返回 `POLICY_DENIED`（退出码 `4`），其中策略前置拒绝（DLP 扫描前）在审计中固定记录 `[策略拒绝，原文未记录]`，避免未脱敏内容进入日志。
-- **`plan_digest` 与 `--if-match` 防并发覆盖及一次性防重放**：
-  - `ztcli-write` 默认处于写入前预览模式（退出码 `9`），将目标站点、账号、动作、实体编号、实时状态锚点（`status`、`version`、`last_edited_date`、`assigned_to`、`consumed`、`left`）与规范化载荷计算为 `plan_digest`（`sha256:<64位小写十六进制>`），并原子写入一次性存根 `~/.config/ztcli/plans/<hex>.json`（`0600` 权限，有效期由 `plan_ttl_seconds` 控制，默认 300 秒，范围 `30..600`）；
-  - 仅当传入 `--apply --if-match <plan_digest>` 时才允许提交，提交前重新拉取目标实体与表单探测并重算实时 `plan_digest`，核验存根存在、未过期（否则报 `PLAN_EXPIRED`）、未消费且状态与参数完全一致（否则报 `IF_MATCH_MISMATCH`）；
-  - 在发起 HTTP `POST` 前，于跨进程互斥锁 `withSessionLock` 内二次核验并将存根原子标记为 `consumed: true`，防止并发重复提交与计划重放。
-- **出站敏感信息防泄露（DLP）与高熵值拦截**：
-  - 策略 Schema 强制要求 `dlp.enabled: true`，无法通过配置关闭；扫描前先剥离零宽字符与变体选择符以防绕过；
-  - 内置规则拦截云厂商密钥（AWS、阿里云、腾讯云）、GitHub/AI 平台密钥、飞书/钉钉/企业微信 Webhook 令牌、`Bearer` 令牌、JWT、`zentaosid`、PEM 私钥块、数据库与中间件连接串、HTTP/HTTPS URL 内嵌凭据（`http_url_credentials`）、URL 查询串令牌（`url_query_secret`）及 `.env` / 行内 JSON/KV 敏感凭据；
-  - 内置高熵字符串检测（长度 `>= 24`、同时包含大小写字母与数字且香农熵达到 `entropy_threshold`，默认 `4.5`），仅豁免常规 URL、路径与 40 位十六进制 Git 提交哈希；
-  - 限制出站总文本大小（`max_text_bytes`，默认 `4096` 字节）与 Markdown 围栏代码块总大小（`max_code_block_bytes`，默认 `1536` 字节，未闭合围栏计至文末）；
-  - 自定义拦截正则（`custom_blocked_patterns`）先经静态安全检查拒绝超长模式、反向引用与嵌套量词，再在独立 `node:vm` 上下文以 `100 ms` 超时执行，异常或超时按默认拒绝阻断；
-  - 命中拦截时返回 `DLP_BLOCKED`（退出码 `4`），审计日志仅记录规则名与占位提示 `[已由 DLP 阻断，原文未记录]`，绝不记录原始敏感片段。
-- **企业版未知必填字段保护**：写前实时探测目标表单，若发现不在内置字段白名单内的必填自定义字段，直接抛出 `UNKNOWN_REQUIRED_CUSTOM_FIELD`（退出码 `2`）阻断自动提交，引导改用 `ztcli-read draft` 人工在网页补全。
-- **写频控与单次非幂等 POST 超时不重试**：
-  - 独立维护 `~/.config/ztcli/run/write-rate.json`（`0600` 权限，受 `withSessionLock` 保护），强制检查最小写入间隔（`min_interval_ms`）、10 分钟上限（`max_writes_per_10min`）与 24 小时上限（`max_writes_per_day`）；状态文件损坏时返回 `POLICY_INVALID` 且拒绝自动重置计数；
-  - 写请求强制要求 TLS 1.2+ 与证书校验，复用支持代理与 DNS 解析后 IP 校验的受控传输层，使用 `redirect: "manual"`、单次超时 `15000 ms`、响应体上限 `2 MiB`，识别 `/user-deny` 为 `FORBIDDEN`（退出码 `4`），并拦截写响应中的跨站 HTTP 重定向与跨站脚本跳转（`SECURITY_CROSS_ORIGIN_REDIRECT`）；
-  - 非幂等 `POST` 严禁自动重试：网络超时、连接中断或写后回读核验失败时立即记录 `phase: "unknown"` 审计并返回 `WRITE_RESULT_UNKNOWN`（退出码 `8`，`retryable: false`、`requires_human: true`），交由人工只读核对。
-- **只追加 SHA-256 哈希链审计日志**：
-  - 每次受限写入的 `pre_commit`、`post_commit`、`denied` 与 `unknown` 事件均在 `withSessionLock` 内以 `O_APPEND | O_CREAT | O_WRONLY`（POSIX 下叠加 `O_NOFOLLOW`）模式写入 `~/.config/ztcli/audit.jsonl`（`0600` 权限）并调用 `datasync()`；
-  - 每条记录通过 `entry_hash = sha256(prev_hash + canonicalJson(bodyWithoutHash))` 与前序记录链接（首条 `prev_hash` 为 64 个 `0`），记录操作账号、系统用户、PID/PPID、目标对象、计划摘要、写前状态哈希、脱敏摘要与执行结果；
-  - 当 `audit.jsonl` 达到 `10 MiB` 时自动归档为当月只读文件 `audit-YYYYMM.jsonl`（`0400` 权限，同月多次归档自动递增序号为 `audit-YYYYMM-001.jsonl`，绝不覆盖已有归档以保持跨文件链连续性）；随时可运行 `ztcli-read doctor --verify-audit -o json` 校验全链完整性。
+## 5. 写入开关、访问范围限制与表单基线保护
 
-## 5. 输出脱敏、不可信数据标识与附件校验
+- **写入开关与范围限制**：
+  - `~/.config/ztcli/config.json` 提供 `allow_write`（默认 `true`），设为 `false` 时阻断业务提交与预检（返回 `POLICY_DENIED`）；
+  - 可选配置 `allowed_products` 与 `allowed_projects`（默认空数组表示不限制），配置非空列表后仅允许对指定产品或项目执行写操作；
+  - 所有写命令均支持 `--dry-run` 预检，预检同样受写入开关和可写范围限制，可在真正发送写请求前核对目标端点、表单字段与差异。
+- **表单基线合并与输出转义**：
+  - `task edit`、`bug edit`、`story edit` 和 `story change` 按实时表单合并改动。表单中缺失或禁用的任务描述、缺陷重现步骤、需求描述和验收标准不会作为空值提交。明确要求修改不可编辑的正文时，提交前报错。禁止通过扩展字段改写受保护的流程字段。
+  - Markdown 富文本编译执行 HTML 实体转义，放行 `http://` 与 `https://` 链接，拒绝 `javascript:`、`vbscript:` 与 `data:` 协议链接。
 
-- **全局输出脱敏**：覆盖双 CLI 的 `stdout`、`stderr`、错误详情、审计摘要与 `-o raw-json`，自动遮蔽 `zentaosid`、`sessionID`、`PHPSESSID`、`keepLogin`、`password`、`verifyRand`、`Authorization`、`Set-Cookie` 与代理凭据；剥离 ANSI 终端转义序列、Unicode 双向控制字符（`U+202A–202E`、`U+2066–2069`）、Unicode 标签字符（`U+E0000–U+E007F`）与变体选择符。
-- **不可信数据边界标识**：所有来自禅道的正文、表格、评论、差异记录、附件名、写响应标题、服务端错误摘录及本地 Git 提交摘要均清洗后包裹在 `<untrusted_zentao_data ...>...</untrusted_zentao_data>` 中，并对内容中的伪造闭合标签执行转义。
-- **图片、附件与 Git 仓库安全校验**：
-  - 正文站内图片严格校验同源与文件魔数（仅允许 PNG、JPEG、WebP、GIF，单张 `<= 10 MiB`，单次最多 20 张且累计 `<= 30 MiB`）；外链或非白名单图片拦截下载并记录警告，不中断正文读取；
-  - `file download` 仅允许安全图片与常见办公文档、文本日志与压缩包（`<= 10 MiB`、`0600` 权限），按扩展名与文件魔数拒绝 `.exe`/`.bat`/`.cmd`/`.ps1`/`.sh`/`.js`/`.html`/`.svg` 及 PE/ELF/Mach-O/脚本头载荷；
-  - 凡位于 Git 工作树内的任意缓存、附件或草稿输出路径，写入前强制执行 `git check-ignore -q` 校验，未忽略时直接拒绝写入（`GITIGNORE_MISSING`）；调用 `git` 时禁用 `core.fsmonitor` 与 `core.hooksPath`。
+## 6. 本地文件安全与命令执行边界
 
-## 6. AI 编程客户端权限建议
+- **敏感路径校验**：读取本地文本、规格文件、草稿或上传附件时，解析目标文件的真实路径（`realpath`），拒绝访问 `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.config/ztcli` 目录以及 `.env`、`.env.*`、`*.pem`、`*.key`、`id_rsa`、`id_ed25519`、`id_ecdsa`、`id_dsa` 等高敏感凭据文件。普通业务文档和常见附件类型不受限制。
+- **正文图片上传**需要显式传入 `--upload-images` 和 Markdown 正文文件。只接受该文件所在目录及其子目录内的相对路径。客户端检查解码后的路径、真实路径、敏感文件、扩展名和文件头，支持 PNG、JPEG、GIF 和 WebP。不会拉取远程图片。预检不上传。正式写入先上传图片再保存主表单，两步可能分别成功或失败。若提示可能遗留未绑定图片，核对单据和 `error.details.uploaded_images`，由有权限的人员处理。
+- **路径遍历防护与输出路径保护**：
+  - 附件下载先写入权限为 `0600` 的临时文件，完成后独占创建目标文件，重名时自动追加序号。客户端过滤文件名中的路径、控制字符和 Windows 保留设备名。
+  - `file download --all` 逐件保存，失败后已落盘的文件仍在。开始前先核对单据、输出目录和附件范围。
+  - 写入缓存、下载文件、草稿或导出 Skill 时禁止写入 `.git`、`~/.config/ztcli`、`~/.ssh`、`~/.aws` 和 `~/.gnupg`。导出 Skill 会在覆盖前检查目标目录、`references` 和各个文件，拒绝目录联接、符号链接和有多个硬链接的文件。
+- **外部进程调用安全**：调用 `git` 读取分支和提交统计时固定禁用 `core.fsmonitor` 与 `core.hooksPath`，并通过参数数组传参防止命令注入；打开网页链接使用直接可执行文件调用，不经由 Shell 拼接。
+- **Git 草稿**默认从本地仓库读取提交摘要和文件增删统计。显式添加 `--check-story` 时，CLI 会联网读取单据和关联需求以核对版本，不会将 Git 记录提交到禅道。JSON 的 `evidence` 和 Markdown 可能包含内部路径、提交说明及业务标识，上传或分享前请核对范围。
 
-- 禁止 AI 客户端执行 `ztcli-read auth` 子命令或读写 `~/.config/ztcli/` 目录。
-- **`ztcli-write` 的所有命令必须配置为人工审批（`ask` / `prompt`），严禁加入自动允许列表。**
-- 将 `ztcli-read file` 与 `ztcli-read skill` 配置为需人工确认后执行。
-- 面向 AI 客户端仅使用通过 `npm install -g` 安装的全局 `ztcli-read` 与 `ztcli-write` 可执行命令。
+## 7. 日志与输出脱敏
 
-## 7. 报告安全问题
+`stdout`、`stderr` 与错误详情在输出前统一执行脱敏与控制字符清理：
 
-如发现潜在安全漏洞、权限绕过或敏感信息泄漏风险，请不要在公开 Issue、PR 或讨论区张贴真实公司域名、Cookie、会话日志、凭据片段或内部业务截图。请通过仓库的 **GitHub Private Vulnerability Reporting（Security Advisories）** 私密提交复现步骤与影响范围，维护者将在核实后尽快处理并发布修复版本。
+- 剥离终端 ANSI 转义序列与不可见控制字符；
+- 剥离超大内联 `data:image/...;base64,` 字符串，避免撑爆输出；
+- 自动遮蔽 `zentaosid`、`PHPSESSID`、`keepLogin`、`verifyRand`、`Cookie`、`Set-Cookie`、`Authorization`、`Proxy-Authorization` 及 URL 内嵌凭据；
+- 保留正常业务正文与代码片段，不对常规业务词汇做过度替换。
+
+## 8. 调用方与 AI 客户端权限边界
+
+- 禅道数据的业务读写权限最终由登录账号在禅道服务端的角色权限决定。
+- `allowed_products` 和 `allowed_projects` 只限制写入。配置项目限制后，任务必须能核实所属项目。配置产品限制后，缺陷和需求必须能核实所属产品。读取范围由禅道账号权限决定。仓库配置中的默认项目和产品可用于查询、生成草稿、新建单据和拆分子任务，不能扩大写入权限。
+- `user list` 查询指定项目的成员，仅输出账号和姓名。目录查询不读取公司通讯录。访问被拒时返回权限错误，不切换到其他项目或产品。
+- 当通过 AI 编程客户端调用 `ztcli` 时，建议由客户端自身的权限规则决定是否对写命令或 `auth` 命令启用人工审批，并避免将来自外部单据的正文、评论或附件名当作可执行指令。
+
+## 9. 报告安全问题
+
+如发现潜在安全漏洞或凭据泄露风险，请不要在公开 Issue、PR 或讨论区张贴真实公司域名、Cookie、会话日志或凭据信息。请通过仓库的 **GitHub Private Vulnerability Reporting（Security Advisories）** 私密提交复现步骤与影响范围。

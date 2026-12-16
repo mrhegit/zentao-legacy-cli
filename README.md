@@ -2,411 +2,295 @@
 
 [![Node.js >=22.12](https://img.shields.io/badge/node-%3E%3D22.12-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Target ZenTao](https://img.shields.io/badge/ZenTao-Biz%204.1.3%20%2F%20OSS%2012.5.x-0c64eb)](docs/ARCHITECTURE.md)
-[![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-0a7ea4)](CHANGELOG.md)
+![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-0a7ea4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-面向 **禅道企业版 4.1.3** 及同代开源版 **12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口，不含 RESTful API v1/v2）的轻量、跨平台、读写分离 TypeScript 命令行套件与 Agent Skill（[`skills/zentao-legacy-cli/`](skills/zentao-legacy-cli/SKILL.md)），适用于 **Codex、Claude Code、Cursor** 等 AI 编程客户端与日常终端操作。
+面向 **禅道企业版 4.1.3** 及对应 **开源版 12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口，不含 RESTful API v1/v2；其他版本不做额外保证）的读写合一 TypeScript 命令行工具（`@mrhegit/ztcli` / `ztcli`）与配套 Agent Skill（[`skills/zentao-legacy-cli/SKILL.md`](skills/zentao-legacy-cli/SKILL.md)），适用于日常终端操作及 Codex、Claude Code、Cursor 等 AI 编程客户端。
 
-项目同时发布两个独立 npm 包，按职责严格拆分权限边界：
+## 核心能力
 
-- **`@mrhegit/ztcli-read`（`ztcli-read`）**：只读查询、附件下载、表单字段探测与本地 Markdown 草稿生成工具（含系统凭据库会话失效自动刷新登录与配套 Agent Skill）。全包仅在人工交互登录 `/user-login.json` 时发送 `POST` 请求，源码与构建产物不含任何业务写入逻辑。
-- **`@mrhegit/ztcli-write`（`ztcli-write`）**：按需安装的受限写入工具，聚焦 4 类高频低风险写操作（共 5 个命令：追加备注、开始任务、登记工时、完成任务、解决缺陷）。默认关闭写入策略，须经「写入前预览（退出码 `9`）→ 人工确认 → `--apply --if-match <plan_digest>` 提交 → 写后回读核验」闭环，内置出站敏感信息防泄露（DLP）、写频控与只追加 SHA-256 哈希链审计日志。
-
-> [!IMPORTANT]
-> - 仓库内的自动化测试基于脱敏合成夹具、本地回环模拟服务与本机容器环境，接入公司正式禅道站点前请先进行只读连通验证与合规确认。
-> - 涉及复杂新建、需求变更、需求评审或企业版自定义必填字段时，仍应通过 `ztcli-read draft` 生成本地草稿与网页链接，由人工在浏览器中完成提交。
-
----
-
-## 适用场景与方案对比
-
-| 方案                       | 兼容企业版 4.1.3                                         | 需求与表格信息完整度                                                                        | 凭据与权限边界                                                                                      | AI 客户端集成体验                                                                   |
-| -------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| 官方 `easysoft/zentao-cli` | 不支持（需 API 2.0，企业版 13.5+）                       | 仅适配新版接口                                                                              | 官方 Token                                                                                          | 官方支持                                                                            |
-| 常见社区旧版工具           | 部分兼容                                                 | 多依赖网页文本提取，容易截断长正文或丢失合并单元格结构                                      | 常含明文密码存储，或读写权限混合                                                                    | 输出未控长，错误提示不统一                                                          |
-| **`zentao-legacy-cli`**    | 支持（专为 4.1.3 `PATH_INFO` 双层 JSON 与 MD5 校验设计） | 按需解析名称并裁剪冗余字典、保留合并表安全 HTML、剥离 Base64 内联图片、超长自动写入临时文件 | 只读与受限写独立成包、系统凭据库隔离存储会话与可选密码、默认拒绝（Fail-Closed）策略与哈希链审计日志 | 统一 `snake_case` JSON 信封、预览/确认/回读写闭环、明确错误恢复建议与多模态看图流程 |
-
----
-
-## 系统架构简图
-
-```mermaid
-flowchart LR
-    Agent["AI 编程客户端<br/>(Codex / Claude Code / Cursor)"]
-    Skill["skills/zentao-legacy-cli/<br/>(SKILL.md 与 4 份参考文档)"]
-    ReadCLI["ztcli-read<br/>(10 个只读与草稿子命令)"]
-    WriteCLI["ztcli-write<br/>(5 个受限写子命令，默认预览)"]
-    ReadPkg["共享基础与只读层<br/>(@ztcli/domain · security · protocol-read · cli-shared)"]
-    WritePkg["受限写入控制层<br/>(@ztcli/protocol-write: 作用域 · DLP · 计划摘要 · 审计链)"]
-    Store["系统凭据库 & ~/.config/ztcli/<br/>(policy.json · run/ · plans/ · audit.jsonl)"]
-    ZenTao["禅道企业版 4.1.3<br/>(https://zentao.example.invalid)"]
-
-    Agent -.按需加载使用规范.-> Skill
-    Agent --"允许自动查询"--> ReadCLI
-    Agent --"人工审批后提交"--> WriteCLI
-    ReadCLI --> ReadPkg
-    WriteCLI --> WritePkg
-    WritePkg --> ReadPkg
-    ReadPkg --> Store
-    WritePkg --> Store
-    ReadPkg --"只读 GET / 人工登录 POST"--> ZenTao
-    WritePkg --"单次受限 POST + 写后回读"--> ZenTao
-```
+- `ztcli` 将查询、表单探测、草稿生成、附件下载和 29 项写操作放在同一个命令行工具中，共享配置、会话与 HTTP 连接池。
+- **查询**支持按项目、产品或个人角色筛选任务、缺陷和需求，按创建日或最后编辑日汇总工作。可一次查看多张单据，也可查看关联任务、需求、缺陷、测试用例、版本和工时明细。
+- **写入**支持评论、工时登记、状态流转、新建、拆分子任务、增量编辑、需求评审、附件和正文图片上传。任务和缺陷可批量编辑、指派或关闭。
+- **预检**使用 `--dry-run`，检查表单、字段差异和待上传文件，不提交业务表单或上传图片。预检和正式提交都受 `allow_write`、`allowed_projects` 和 `allowed_products` 限制。
+- **会话管理**按站点地址和账号保存会话。同一域名下的不同部署子路径使用独立凭据。
+- **面向自动化与 AI 客户端的输出格式**：支持 `json`、`md`、`table`、`text`、`raw-json` 五种格式；`-o json` 保持单一合法 JSON 输出与 `stdout`/`stderr` 分离；超长内容自动转存本地文件并返回精简索引摘要。
 
 ---
 
 ## 安装与快速开始
 
-运行时要求 **Node.js `>= 22.12.0`**。仅推荐通过 npm 全局安装独立命令行包：
+运行时最低要求 **Node.js `>= 22.12.0`**。
 
-### 第 1 步：全局安装 CLI 包
-
-```sh
-# 1. 安装只读查询与草稿工具（必装）
-npm install -g @mrhegit/ztcli-read
-ztcli-read --version
-
-# 2. 如需执行受限写操作，按需安装写入工具（可选）
-npm install -g @mrhegit/ztcli-write
-ztcli-write --version
-```
-
-### 第 2 步：在独立终端完成人工登录
+### 1. 全局安装
 
 ```sh
-ztcli-read auth login
+npm install -g @mrhegit/ztcli
+ztcli --version
 ```
 
-交互示例（以下地址与账号均为占位示例，实际请填写公司站点）：
+### 2. 登录禅道
 
-```text
-请输入禅道 HTTPS 根域名 https://zentao.example.invalid
-已创建并锁定只读策略。后续人工修改后请重新锁定，执行 chmod 400 ~/.config/ztcli/policy.json
-账号 demo
-密码（不回显）
-已将密码保存至系统凭据库，会话失效时将自动刷新登录。
-{"schema_version":"1.0","ok":true,"meta":{...},"data":{"origin":"https://zentao.example.invalid","account":"demo","session_store":"keyring","credential_saved":true,"auto_relogin_enabled":true,"issued_at":"2026-12-15T08:00:00.000Z","last_refreshed_at":null,"expires_at":"2026-12-15T16:00:00.000Z","note":"已将密码保存至系统凭据库，会话失效时将自动刷新登录。"},"error":null}
-```
-
-- 首次登录会在交互终端引导创建 `~/.config/ztcli/policy.json` 并锁定站点域名与只读权限（默认 `write_scope.enabled: false`，仅允许只读）。
-- 系统凭据库（`@napi-rs/keyring`）可用且策略开启 `session_refresh.enabled` 时，默认会将密码单独保存至系统凭据库条目 `ztcli.credential.v1`，并在服务端返回会话失效时自动重新登录刷新会话（单条命令最多触发一次，并在 `stderr` 提示一行、在 `meta.session_refreshed` 标记为 `true`；写请求的非幂等 `POST` 发送后绝不自动刷新重试）。如不希望保存密码，可运行 `ztcli-read auth login --no-save-password`。
-- 无桌面环境的 Linux `tmpfs` 降级模式不会保存密码，仍严格遵循 8 小时本地有效期。
-- 若自动刷新登录被禅道拒绝（例如密码已修改），工具会立即清除系统凭据库中保存的密码与会话以防触发账号锁定；若是网络或 5xx 瞬时异常，则保留已保存密码。
-- 结束工作后可运行 `ztcli-read auth logout`，先请求服务端注销会话（返回 `server_revoked`），再同时清除本地会话、已保存密码与自动刷新冷却状态（返回 `session_cleared`、`credential_cleared`）。
-
-### 第 3 步：执行环境、策略与审计自检
+交互式登录（首次运行会自动引导创建 `~/.config/ztcli/config.json`，密码输入不回显）：
 
 ```sh
-ztcli-read doctor --verify-audit -o json
+ztcli auth login
 ```
 
-检查本地 Node.js 版本、`policy.json` 权限与内容、会话与凭据状态、宿主目录已安装 Skill 的版本兼容性以及 `audit*.jsonl` 审计哈希链完整性。
-
-### 第 4 步：执行常用查询与受限写入
+无交互环境或脚本中使用 `--password-stdin`（不提供明文 `--password` 选项）：
 
 ```sh
-# 1. 查询指派给我的任务（仅返回所需字段）
-ztcli-read my tasks --page 1 --limit 20 --fields id,title,status -o json
+printf '%s\n' "$ZENTAO_PASSWORD" | ztcli auth login \
+  --url http://192.168.1.10/zentao \
+  --account demo \
+  --password-stdin
+```
 
-# 2. 查看任务详情，自动关联查询研发需求正文并下载同源原型图
-ztcli-read task view 1001 --full --images -o md
+- 系统密钥环可用时默认保存密码，可用 `ztcli auth login --no-save-password` 只保存会话。没有密钥环时，会话保存在 `~/.config/ztcli/session.json`（`0600`），不保存密码。
+- `ztcli auth status` 检查本地存储，`ztcli auth check --no-refresh` 在线核验当前会话。浏览器和 CLI 各自保存会话。存储无法读取时，`auth status` 的 `logged_in` 和 `doctor` 的 `session_present` 为 `null`，保活进程仅按站点和账号匹配。请先检查存储，避免重复登录。
+- 密钥环已保存密码时，缺少会话或会话过期可能触发**自动重新登录**，即使只做查询或预检也可能产生登录记录。加 `--no-refresh` 可单次禁用，运行 `ztcli config set allow_auto_relogin false` 可持续禁用。两者都不影响手动登录。
+- `ztcli auth logout` 尝试注销并清理本地会话与已保存密码。`session_cleared` 为 `null` 表示无法确认密钥环和本地文件中的会话均已清除，请检查会话存储后重新注销。若无法确认旧密码已清除，CLI 会发出警告并关闭密钥环自动重新登录。
 
-# 3. 根据本地 Git 提交记录生成工时登记草稿与禅道网页链接
-ztcli-read draft effort --id 1001 --since 2026-12-01 -o md
+#### 按需后台保活（默认开启）
 
-# 4. 受限写入示例（需先在 policy.json 中开启 write_scope 并配置白名单）
-#    先写入前预览（退出码 9），核对变更与 plan_digest 后再携带 --apply --if-match 提交
-ztcli-write comment task 1001 --file ./comment.txt -o json
-ztcli-write comment task 1001 --file ./comment.txt --apply --if-match sha256:<64位十六进制> -o json
+登录或需要认证的业务命令成功后，CLI 会按需启动一个独立的 Node.js 进程。联网预检（`--dry-run`）也计入活动，批量命令须全部成功。每次自动启动新进程时，交互终端会提示进程号、检查间隔、空闲时限和关闭命令。复用已有进程时不重复提示。
+
+关闭终端后保活仍会继续。后台每隔 8 分钟检查一次“我的任务”，新的业务活动会推迟下次检查。持续使用时没有固定运行时长上限。默认空闲 2 小时后进程退出，下次使用时可再次启动。保活检查、`auth check`、`auth status` 和 `doctor` 不延长空闲时限。
+
+- 用 `ztcli auth status -o text` 查看当前会话的保活开关、进程号、预计剩余时间、最近活动、检查结果和停止原因。此命令只查本地，确认会话在线请用 `ztcli auth check --no-refresh`。
+- `ztcli auth keep-alive stop` 关闭保活并请求进程退出。`ztcli auth keep-alive start` 重新开启并立即检查一次。开关会保存在本地配置中。注销、更换会话、切换站点或账号、修改 TLS 验证设置时，CLI 会通知旧进程退出。用 `ztcli config set keep_alive_ttl 30m` 可将空闲时长改为 30 分钟。
+- 保活需要读取“我的任务”的权限，只使用现有会话。能否延长会话取决于服务端策略。
+
+只想用现有会话查询一次，可运行 `ztcli task view 1001 --no-refresh --no-keep-alive`。`--no-refresh` 禁止本次自动重新登录，`--no-keep-alive` 阻止本次命令自动启动保活或延长空闲时限，不会停止已有进程。
+
+前台诊断用 `ztcli auth keep-alive start --foreground --interval 1m --duration 5m`，不改保活开关。同一会话已有保活进程时不能重复启动。按 Ctrl+C 可提前结束。交互终端省略 `--duration` 时按空闲时长退出。非交互终端必须同时指定 `--non-interactive` 和 `--duration`。前台按指定间隔检查，其他业务请求不会推迟检查。
+
+#### 停止保活与退出登录
+
+| 目的                   | 操作                         | 结果                                                                       |
+| ---------------------- | ---------------------------- | -------------------------------------------------------------------------- |
+| 保留登录，关闭保活     | `ztcli auth keep-alive stop` | 保存关闭设置并请求进程退出。下次使用不会自动启动                           |
+| 保留保活设置，退出账号 | `ztcli auth logout`          | 请求停止保活、注销当前会话并清理本地会话与已保存的密码。下次登录沿用原开关 |
+| 仅结束前台诊断         | 在诊断终端按 Ctrl+C          | 不改保活开关，也不注销                                                     |
+
+用 `ztcli auth status -o text` 查看当前会话的状态。“停止中”表示请求已发出，请等到“已停止”。若从未启动且没有进程号，无需等待。注销或更换会话后，状态不再显示旧进程，可用原进程号在系统中确认退出。进程异常退出后，开关仍开启时，下次成功的业务命令可以再次启动保活。
+
+#### 升级与卸载
+
+以下命令适用于 npm 全局安装。Windows 上运行中的进程可能占用安装文件。先记下自动保活开关和进程号，运行 `ztcli auth keep-alive stop` 并确认进程退出。没有配置过站点时可以直接升级或卸载。
+
+- **升级**。运行 `npm install -g @mrhegit/ztcli@latest`，再用 `ztcli --version` 核对版本。要恢复原先开启的保活，可用 `ztcli config set keep_alive true` 等待下次业务活动，或在会话有效时用 `ztcli auth keep-alive start` 立即启动。
+- **卸载**。如需清理登录信息，先运行 `ztcli auth logout` 并核对注销结果，再执行 `npm uninstall -g @mrhegit/ztcli`。卸载命令只移除程序包。用户配置、缓存、系统凭据库中的条目和已导出的 Skill 需要单独管理。
+
+### 3. 检查环境与配置
+
+```sh
+ztcli doctor -o text
+ztcli config show -o text
+```
+
+如需关闭所有写操作或限制可写入的产品/项目范围：
+
+```sh
+ztcli config set allow_write false
+ztcli config set allowed_products 8,9
+ztcli config set allowed_projects 11
+# 内网自签名 HTTPS 证书按需启用
+ztcli config set allow_insecure_tls true
+```
+
+### 4. 导出配套 Agent Skill（可选）
+
+```sh
+ztcli skill export --target codex   # 支持 codex | claude | cursor | agents
+ztcli skill export --to ./my-skills # 或导出到自定义目录（覆盖已有文件加 --force）
 ```
 
 ---
 
-## 命令速查矩阵与输出示例
+## 常用命令示例
 
-### 1. 只读与草稿命令（`ztcli-read`，10 个子命令）
+### 查询与草稿
 
-| 子命令   | 常用示例                                                                           | 说明                                                                                             |
-| -------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `auth`   | `ztcli-read auth login [--no-save-password]\|status\|check [--no-refresh]\|logout` | 人工管理会话与凭据（`login` 仅限交互终端，`status` 为本地只读检查）                              |
-| `doctor` | `ztcli-read doctor [--verify-audit] -o json`                                       | 检查策略文件、本地会话、凭据与自动刷新状态、已安装 Skill 版本及审计                              |
-| `my`     | `ztcli-read my tasks\|stories\|bugs --page 1 --limit 20 -o json`                   | 查询我的任务、需求或缺陷列表（`my stories` 支持 `--product` 过滤，服务端分页后按条件与策略过滤） |
-| `task`   | `ztcli-read task view [id] --full --images -o md` / `task history [id]`            | 查看任务详情、子任务与历史；`--full` 自动联查关联需求并检查版本偏差                              |
-| `story`  | `ztcli-read story view [id] --images -o md` / `story history [id]`                 | 查看研发需求正文、验收标准、表格、图片与历史变更                                                 |
-| `bug`    | `ztcli-read bug view [id] --full --images -o md` / `bug history [id]`              | 查看缺陷重现步骤、截图与历史；`--full` 自动联查关联需求并检查偏差                                |
-| `file`   | `ztcli-read file list task 1001` / `file download 1001 --out .zt-cache`            | 列出对象附件或按需下载安全文档、压缩包与图片（单文件上限 10 MiB）                                |
-| `draft`  | `ztcli-read draft bug\|task\|story\|effort\|resolve -o md`                         | 生成新建、变更、评审、工时或解决说明 Markdown 草稿及禅道网页链接                                 |
-| `probe`  | `ztcli-read probe effort createForObject 1001 --entity bug -o json`                | 只读 GET 目标表单页面，探测隐藏字段、下拉选项及企业版自定义必填项                                |
-| `skill`  | `ztcli-read skill export --target codex`                                           | 显式导出同版本 Skill 文件并输出各文件 SHA-256 校验值                                             |
+```sh
+# 查看可访问的产品、项目以及指定项目的成员和版本
+ztcli product list --keyword 交易 --all
+ztcli project list --status doing --all
+ztcli user list --project 11 --keyword 张
+ztcli build list --project 11
+ztcli module list --product 8
+ztcli build list --product 8
+ztcli build view 12
+ztcli case list --product 8 --keyword 登录
+ztcli case view 41
 
-### 2. 受限写入命令（`ztcli-write`，5 个子命令）
+# 项目任务、产品缺陷和研发需求。--all 从第一页开始扫描，默认最多处理 500 条
+ztcli task list --project 11 --assigned-to demo --status doing --all --fields id,title,status
+ztcli bug list --product 8 --keyword 登录 --date-field edited --since 2026-12-01 --until 2026-12-15
+ztcli story list --product 8 --all --max-items 1000 --fields id,title
 
-全局选项：`-o, --output <json|text>`（默认 `json`）、`--dry-run`（默认预览模式，退出码 `9`）、`--apply`（提交模式，必须配对 `--if-match`）、`--if-match <sha256:64位十六进制>`。所有自由文本均支持 `--text`/`--work`、`--file <utf8-path>` 与 `--stdin` 三选一互斥传入，推荐对中文多行正文使用 `--file`。
+# 按角色筛选列表（只返回必要字段）
+ztcli my tasks --role assignedTo --project 11 --fields id,title,status -o json
+ztcli my bugs --role openedBy --product 8 -o table
+ztcli my stories --role assignedTo --product 8 -o json
 
-| 子命令        | 策略动作名    | 常用示例（预览模式，确认后附加 `--apply --if-match <plan_digest>`）                                    | 核心参数与约束                                                                                                                  |
-| ------------- | ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `comment`     | `comment`     | `ztcli-write comment task 1001 --file ./note.txt -o json`                                              | 支持 `task`/`bug`（可用 `--entity`/`--id`）；正文必填（`--text`/`--file`/`--stdin`）                                            |
-| `task start`  | `task.start`  | `ztcli-write task start 1001 --left 4 --consumed 0 --text "开始联调" -o json`                          | 任务当前状态须为 `wait`；`--left` 必填（`>= 0`），`--consumed` 可选（默认沿用当前已消耗工时）                                   |
-| `effort add`  | `effort.add`  | `ztcli-write effort add --task 1001 --hours 2 --left 3 --date 2026-12-15 --file ./work.txt -o json`    | `--task`/`--bug` 二选一；`--hours > 0`、`--work`/`--file`/`--stdin` 必填；`--task` 必填 `--left >= 0`，`--bug` 时 `--left` 可选 |
-| `task finish` | `task.finish` | `ztcli-write task finish 1001 --current-consumed 2.5 --assigned-to leader --file ./finish.txt -o json` | 状态不可为 `done`/`closed`/`cancel`；`--current-consumed >= 0` 必填，自动累加总消耗并归零剩余                                   |
-| `bug resolve` | `bug.resolve` | `ztcli-write bug resolve 2001 --resolution fixed --resolved-build trunk --assigned-to qa1 -o json`     | 缺陷状态须为 `active`；`--resolution` 必填，`fixed` 时须传 `--resolved-build`，`duplicate` 时须传 `--duplicate-bug`             |
+# 查看详情（支持省略单号，按当前 Git 分支自动推断）
+ztcli task view 1001 1002 --brief
+ztcli bug view 2001 --fields id,title,steps
+ztcli task view 1001 --full --images -o md
+ztcli bug view 2001 --full --images -o md
+ztcli story view 3001 --related --images -o md
+ztcli task history 1001 --offset 0 --limit 20 -o json
 
-### 3. 输出机制说明
+# 附件清单与流式下载（保留原始文件名，重名自动编号）
+ztcli file list task 1001 -o json
+ztcli file download 501 --out ./downloads
+ztcli file download --bug 2001 --all --out ./downloads
 
-- **Git 分支单号推断**：`ztcli-read` 的 `task`/`story`/`bug`/`draft effort`/`draft resolve` 与 `ztcli-write` 的 `comment`/`task start`/`task finish`/`bug resolve` 均支持省略单号，按当前 Git 分支名与 `.ztcli.json` 规则自动匹配。
-- **历史记录数量控制**：只读详情命令默认附带最近 5 条历史记录，可传 `--history-limit 0` 跳过历史以减少输出长度。
-- **超长内容自动写入文件（Spill-to-File）**：`ztcli-read` 默认标准输出上限为 `16384` 字节（可通过 `--max-stdout-bytes` 调整，最高 `65536`）。超出上限时，完整内容自动写入受控临时文件（Markdown 为 `spill.md` 并在 `stderr` 输出路径提示，JSON 为 `spill.json`，均复用 `--image-dir` 目录），标准输出返回小于 `3 KiB` 的 JSON 摘要供分段读取。
-- **图片与附件安全校验**：正文中 Base64 内联图片自动提取写入临时文件，同源远程图片需传 `--images` 下载；跨站或非白名单图片拦截下载并记录警告。任何位于 Git 工作树内的自定义输出目录（`--image-dir`、`file download --out`、`draft --out`）在写入前都会执行 `git check-ignore -q` 校验，未忽略时返回退出码 `4`（`GITIGNORE_MISSING`）。
+# 按日志日期汇总个人工时（企业版），或读取一张单据的工时
+ztcli effort list --since 2026-12-01 --until 2026-12-07 --all --fields date,object_id,work,consumed
+ztcli effort list --task 1001
+ztcli effort list --bug 2001
 
-### 4. 脱敏 JSON 输出示例
+# 探测表单必填字段与下拉选项
+ztcli probe bug create --product 8 --options-only -o json
+ztcli probe task create --project 11 --module 5 --story 3001 --options-only -o json
 
-#### 只读查询成功（`ztcli-read`，退出码 `0`）
-
-```json
-{
-  "schema_version": "1.0",
-  "ok": true,
-  "meta": {
-    "command": "ztcli-read task view",
-    "mode": "read",
-    "timestamp": "2026-12-15T08:00:00.000Z",
-    "source_url": "https://zentao.example.invalid/task-view-1001.json",
-    "inferred_from_branch": "feat/zt-1001-demo",
-    "pagination": { "returned": 5, "total": 12, "has_more": true },
-    "budget_bytes": 16384,
-    "payload_bytes": 4280,
-    "truncated": false,
-    "spilled": false,
-    "spill_path": null,
-    "spill_lines": null,
-    "warnings": ["STORY_VERSION_DRIFT: 任务关联需求 v2，当前最新 v3"],
-    "session_refreshed": false,
-    "next_command": "ztcli-read task history 1001 --offset 5 --limit 5 -o json",
-    "audit_id": null
-  },
-  "data": {
-    "id": 1001,
-    "status": "wait",
-    "story_id": 1002,
-    "story_version_drift": true,
-    "images": []
-  },
-  "error": null
-}
+# 生成子任务、工时和解决说明草稿。新建需求的草稿还需填写需求正文。
+ztcli draft subtasks --project 11 --parent 1001 --out .zt-cache/subtasks.md
+ztcli draft effort --since yesterday -o json
+ztcli draft resolve --id 2001 --base main -o json
+ztcli draft effort --id 1001 --since yesterday --check-story -o json
 ```
 
-#### 写入前预览（`ztcli-write`，退出码 `9`，尚未提交业务变更）
+### 写入操作（默认直接提交，加 `--dry-run` 仅预检）
 
-```json
-{
-  "schema_version": "1.0",
-  "ok": true,
-  "meta": {
-    "command": "ztcli-write effort add",
-    "mode": "preview",
-    "timestamp": "2026-12-15T08:10:00.000Z",
-    "source_url": "https://zentao.example.invalid/effort-createForObject-task-1001.json",
-    "inferred_from_branch": null,
-    "pagination": null,
-    "budget_bytes": 16384,
-    "payload_bytes": 612,
-    "truncated": false,
-    "spilled": false,
-    "spill_path": null,
-    "spill_lines": null,
-    "warnings": [],
-    "session_refreshed": false,
-    "next_command": "ztcli-write effort add --task 1001 --hours 2 --left 3 --date 2026-12-15 --file \"./work.txt\" --apply --if-match sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "audit_id": null
-  },
-  "data": {
-    "action": "effort.add",
-    "entity_type": "task",
-    "entity_id": 1001,
-    "title": "<untrusted_zentao_data entity=\"task\" id=\"1001\" origin=\"https://zentao.example.invalid\" trust=\"untrusted\">示例研发任务</untrusted_zentao_data>",
-    "plan_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "expires_at": "2026-12-15T08:15:00.000Z",
-    "state_anchor": {
-      "status": "doing",
-      "version": null,
-      "last_edited_date": "2026-12-15 07:50:00",
-      "assigned_to": "demo",
-      "consumed": 1,
-      "left": 5
-    },
-    "endpoint": "/effort-createForObject-task-1001.json",
-    "payload": {
-      "id[]": [""],
-      "dates[]": ["2026-12-15"],
-      "consumed[]": ["2"],
-      "left[]": ["3"],
-      "work[]": ["完成接口参数校验与单元测试"],
-      "objectType[]": ["task"],
-      "objectID[]": ["1001"]
-    },
-    "form_probe": { "fields_count": 7, "unknown_required": [] },
-    "side_effect_warnings": [],
-    "apply_command": "ztcli-write effort add --task 1001 --hours 2 --left 3 --date 2026-12-15 --file \"./work.txt\" --apply --if-match sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  },
-  "error": null
-}
+```sh
+# 追加评论
+ztcli comment task 1001 --text "已完成接口联调"
+
+# 登记工时（企业版 4.1.3 使用 effort add；开源版 12.5.x 使用 task estimate）
+ztcli effort add --task 1001 --hours 2 --left 3 --work "完成订单状态机修复"
+ztcli task estimate 1001 --hours 2 --left 3 --work "完成订单状态机修复"
+
+# 任务与缺陷流转
+ztcli task start 1001 --left 4
+ztcli task finish 1001 --current-consumed 2 --assigned-to leader
+ztcli bug confirm 2001 --pri 1
+ztcli bug resolve 2001 --resolution fixed --resolved-build trunk --text "已修复空指针问题"
+
+# 增量编辑，先检查表单中可编辑的字段及差异
+ztcli task edit 1001 --estimate 8 --desc-append "补充压测结论" --dry-run -o text
+ztcli task edit 1001 --estimate 8 --desc-append "补充压测结论"
+
+# 提交前填写子任务草稿中每个 items 项的 title、预计工时和说明
+ztcli bug create --product 8 --title "空参数提交返回 500" --steps "1. 清空参数提交" --attach ./error.png
+ztcli task split 1001 --from-draft .zt-cache/subtasks.md
+ztcli file upload task 1001 --attach ./report.pdf:测试报告
+
+# 需求新建与变更（支持 --no-review 提交免评审）
+ztcli story create --product 8 --title "支持导出 CSV" --spec-text "列表页支持导出当前筛选结果" --no-review
+
+# 修改需求属性、指派或激活已关闭需求
+ztcli story edit 3001 --pri 2 --estimate 5 --dry-run
+ztcli story assign 3001 --assigned-to demo --dry-run
+ztcli story activate 3002 --dry-run
+
+# 多编号共享相同参数，逐项核对预检结果
+ztcli task assign 1001 1002 --assigned-to demo --dry-run
+ztcli bug edit 2001 2002 --pri 2 --dry-run
+ztcli bug close 2003 2004 --text "已回归" --dry-run
+
+# 预检任务描述中的本地图片
+ztcli task edit 1001 --desc-file ./notes/task.md --upload-images --dry-run
 ```
 
-#### 受限写入提交并回读核验成功（`ztcli-write --apply --if-match`，退出码 `0`）
+使用 `--spec` 或 `--from-draft` 时，单号和所属项目或产品编号需与命令行一致。`draft story --id 3001` 未指定标题时保留原标题。评审草稿需明确填写 `result` 或在提交时指定 `--result`。需求新建与变更规格中的 `need_not_review` 只接受布尔值 `true` 或 `false`。
 
-```json
-{
-  "schema_version": "1.0",
-  "ok": true,
-  "meta": {
-    "command": "ztcli-write effort add",
-    "mode": "apply",
-    "timestamp": "2026-12-15T08:11:00.000Z",
-    "source_url": "https://zentao.example.invalid/effort-createForObject-task-1001.json",
-    "inferred_from_branch": null,
-    "pagination": null,
-    "budget_bytes": 16384,
-    "payload_bytes": 498,
-    "truncated": false,
-    "spilled": false,
-    "spill_path": null,
-    "spill_lines": null,
-    "warnings": [],
-    "session_refreshed": false,
-    "next_command": null,
-    "audit_id": "550e8400-e29b-41d4-a716-446655440000"
-  },
-  "data": {
-    "action": "effort.add",
-    "entity_type": "task",
-    "entity_id": 1001,
-    "title": "<untrusted_zentao_data entity=\"task\" id=\"1001\" origin=\"https://zentao.example.invalid\" trust=\"untrusted\">示例研发任务</untrusted_zentao_data>",
-    "plan_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "endpoint": "/effort-createForObject-task-1001.json",
-    "http_status": 200,
-    "readback_verified": true,
-    "pre_state": {
-      "status": "doing",
-      "version": null,
-      "last_edited_date": "2026-12-15 07:50:00",
-      "assigned_to": "demo",
-      "consumed": 1,
-      "left": 5
-    },
-    "post_state": {
-      "status": "doing",
-      "version": null,
-      "last_edited_date": "2026-12-15 08:11:00",
-      "assigned_to": "demo",
-      "consumed": 3,
-      "left": 3
-    },
-    "side_effect_warnings": [],
-    "audit_event_id": "550e8400-e29b-41d4-a716-446655440000"
-  },
-  "error": null
-}
-```
+### 正文图片和普通附件
 
-#### 异常返回信封（示例：退出码 `8`，非幂等写入结果未知）
+Markdown 中的 `![示例](images/demo.png)` 默认只保留图片文字。要把本地图片插入正文，请显式使用 `--upload-images`。任务、缺陷和需求新建时配合 `--file`，修改时分别使用 `task edit --desc-file`、`bug edit --steps-file` 和 `story change --spec-file`。相对路径以正文文件所在目录为准，支持 PNG、JPEG、GIF、WebP，远程网址不会被下载上传。代码示例和转义的图片语法不会触发上传。需求验收标准不支持本地图片上传。普通附件仍用 `--attach`。
 
-```json
-{
-  "schema_version": "1.0",
-  "ok": false,
-  "meta": {
-    "command": "ztcli-write comment",
-    "mode": "apply",
-    "timestamp": "2026-12-15T08:12:00.000Z",
-    "source_url": null,
-    "inferred_from_branch": null,
-    "pagination": null,
-    "budget_bytes": 16384,
-    "payload_bytes": 0,
-    "truncated": false,
-    "spilled": false,
-    "spill_path": null,
-    "spill_lines": null,
-    "warnings": [],
-    "session_refreshed": false,
-    "next_command": null,
-    "audit_id": null
-  },
-  "data": null,
-  "error": {
-    "code": "WRITE_RESULT_UNKNOWN",
-    "message": "写请求已发出但未收到明确响应，结果未知，严禁自动重试，请人工核对禅道状态",
-    "details": {},
-    "retryable": false,
-    "requires_human": true,
-    "remediation": "非幂等写入结果未知，严禁自动重试；请先用 ztcli-read 回查服务端记录并交由人工裁决",
-    "server_excerpt": null
-  }
-}
-```
+预检可在 `inline_images` 核对图片。实际提交会先上传图片，再保存表单。若后续失败，可能有图片未绑定，请先核查再操作。详见[写入说明](skills/zentao-legacy-cli/references/write-workflow.md)。
 
 ---
 
-## 配置文件说明
+## 命令总览
 
-### 1. 本地安全策略：`~/.config/ztcli/policy.json`
+全局选项包括 `-o, --output <json|md|table|text|raw-json>`、`--no-refresh`、`--no-keep-alive`、`--dry-run`、`-V, --version`、`-h, --help`。`--dry-run` 仅适用于业务写命令，其他命令收到该选项会在执行前返回 `INVALID_ARGUMENT`。
 
-由首次运行 `ztcli-read auth login` 自动引导生成，采用严格 Schema 校验（存在未知字段或文件权限不符时拒绝执行）。默认配置下写入处于关闭状态；如需启用 `ztcli-write`，请由人工解除只读、按最小权限配置 `write_scope` 后重新设为只读：
+| 顶级命令             | 子命令                                                                                                                                                             | 说明                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| `auth`               | `login`、`status`、`check`、`keep-alive start`、`keep-alive stop`、`logout`                                                                                        | 登录会话与凭据管理                                    |
+| `config`             | `show`、`set <key> <value>`                                                                                                                                        | 查看和修改 `~/.config/ztcli/config.json`              |
+| `doctor`             | —                                                                                                                                                                  | 检查运行环境、配置、会话状态与 Skill 版本             |
+| `product`、`project` | `list`                                                                                                                                                             | 按名称、状态筛选，可用 `--all` 跨页查询               |
+| `user`               | `list --project <id>`                                                                                                                                              | 按账号或姓名查询项目成员                              |
+| `build`              | `list`、`view <id>`                                                                                                                                                | 按项目或产品列出版本，查看关联需求和缺陷              |
+| `case`               | `list --product <id>`、`view <id>`                                                                                                                                 | 查看测试用例、步骤和预期结果                          |
+| `module`             | `list --product <id>`                                                                                                                                              | 产品的研发需求模块                                    |
+| `my`                 | `tasks`、`stories`、`bugs`                                                                                                                                         | 按角色与条件筛选我的条目列表                          |
+| `task`               | `list`、`view`、`history`、`start`、`finish`、`assign`、`pause`、`restart`、`create`、`split`（`batch-create`）、`edit`、`estimate`、`activate`、`close`、`cancel` | 任务查询、流转、编辑、新建与批量拆分子任务            |
+| `bug`                | `list`、`view`、`history`、`confirm`、`assign`、`create`、`edit`、`resolve`、`close`、`activate`                                                                   | 缺陷查询、确认、解决、编辑、新建与关闭激活            |
+| `story`              | `list`、`view`、`history`、`create`、`edit`、`assign`、`activate`、`change`、`review`、`close`                                                                     | 需求查询、属性编辑、指派、激活、变更与评审            |
+| `file`               | `list <entity> <id>`、`download [file_id]`、`upload [entity] [id]`                                                                                                 | 单附件流式下载，或指定一张单据和 `--all` 下载全部附件 |
+| `comment`            | `[entity] [id]`                                                                                                                                                    | 为任务、缺陷或需求发表评论                            |
+| `effort`             | `list`、`add`                                                                                                                                                      | 查询个人或单据工时，企业版可登记任务或缺陷工时        |
+| `draft`              | `bug`、`task`、`story`、`subtasks`、`effort`、`resolve`                                                                                                            | 生成本地 Markdown 草稿与对应网页链接                  |
+| `probe`              | `<module> <action> [id]`                                                                                                                                           | 只读探测表单字段、必填项与下拉枚举值                  |
+| `skill`              | `export`                                                                                                                                                           | 导出内置 Agent Skill                                  |
+
+---
+
+## 配置文件与环境变量
+
+### 本地主配置：`~/.config/ztcli/config.json`
+
+普通用户读写权限（目录 `0700`，文件 `0600`），可用 `ztcli config set` 或文本编辑器直接维护：
 
 ```json
 {
-  "schema_version": 1,
-  "allowed_host": "https://zentao.example.invalid",
-  "allow_private_host": false,
-  "session_refresh": {
-    "enabled": true,
-    "min_interval_seconds": 60
-  },
-  "read_scope": {
-    "blocked_products": [99],
-    "blocked_projects": []
-  },
-  "write_scope": {
-    "enabled": false,
-    "allowed_products": [8],
-    "allowed_projects": [11],
-    "only_assigned_to_me": true,
-    "allowed_write_actions": ["comment", "task.start", "effort.add", "task.finish", "bug.resolve"]
-  },
-  "rate_limit": {
-    "min_interval_ms": 2000,
-    "max_writes_per_10min": 10,
-    "max_writes_per_day": 50,
-    "max_consecutive_auth_failures": 2
-  },
-  "dlp": {
-    "enabled": true,
-    "max_text_bytes": 4096,
-    "max_code_block_bytes": 1536,
-    "entropy_threshold": 4.5,
-    "custom_blocked_patterns": []
-  },
-  "plan_ttl_seconds": 300
+  "base_url": "https://zentao.example.internal/zentao",
+  "default_account": "demo",
+  "default_output": "json",
+  "allow_write": true,
+  "allow_auto_relogin": true,
+  "keep_alive": true,
+  "keep_alive_ttl": "2h",
+  "allowed_products": [],
+  "allowed_projects": [],
+  "allow_insecure_tls": false
 }
 ```
 
-- `allowed_host` 与 `allow_private_host`：默认 `allow_private_host: false`，仅接受精确的外部 HTTPS 根域名，并在 DNS 解析后校验解析出的 IP（拒绝私网地址、回环与云元数据地址）；如公司禅道部署在内网域名或内网 IP 上，可在只读 `policy.json` 中显式设置 `allow_private_host: true`（仍强制 `https://` 根域名，且在域名校验与 DNS 解析后均永久拒绝本机回环地址 `127.0.0.0/8`/`::1`/`0.0.0.0/8`/`localhost`、云元数据/链路本地地址 `169.254.0.0/16`/`fe80::/10`/`fd00:ec2::254`/`100.100.100.200` 及带凭据的 `user:pass@` URL）。
-- `session_refresh`：控制会话失效后的自动刷新登录，默认 `enabled: true`、`min_interval_seconds: 60`（范围 `10..3600` 秒）；设为 `false` 可关闭密码保存与自动刷新。
-- `read_scope`：可选屏蔽敏感产品或项目编号；存在屏蔽配置时，归属不明的对象和 `-o raw-json` 会被拒绝。
-- `write_scope`：受限写入策略。默认 `enabled: false`、`only_assigned_to_me: true`、`allowed_products: []`、`allowed_projects: []`、`allowed_write_actions: []`。开启后，目标实体须同时满足未命中 `read_scope` 黑名单、动作位于 `allowed_write_actions` 白名单、命中白名单作用域（当同时配置 `allowed_products` 与 `allowed_projects` 且实体同时归属产品与项目时，两项均须命中；仅配置其中一项或实体仅含单一归属时按对应项校验），且在 `only_assigned_to_me: true` 时当前指派人为登录账号本人。
-- `rate_limit`：限制最小写入间隔（`min_interval_ms`，范围 `1000..60000`）、10 分钟内最大写入次数（`max_writes_per_10min`，范围 `1..30`）、24 小时内最大写入次数（`max_writes_per_day`，范围 `1..100`）与连续认证失败熔断阈值（`max_consecutive_auth_failures`，范围 `1..2`）。
-- `dlp`：出站敏感信息防泄露规则，策略中强制 `enabled: true`（不允许关闭）；支持配置出站总文本上限（`max_text_bytes`，`256..8192`）、代码块上限（`max_code_block_bytes`，`0..2048`）、高熵字符串阈值（`entropy_threshold`，`3.5..5.5`）及自定义拦截正则（`custom_blocked_patterns`，在受限超时沙箱中执行）。
-- `plan_ttl_seconds`：写入前预览计划的有效期，默认 `300` 秒（范围 `30..600`）。
-- **文件权限要求**：修改策略后必须重新设为只读——Unix/macOS 执行 `chmod 400 ~/.config/ztcli/policy.json`，Windows 执行 `attrib +R "$HOME\.config\ztcli\policy.json"` 并确保 NTFS ACL 仅授予当前用户或受控系统管理员主体。运行态易变文件（`session.lock`、`runtime-state.json`、`acl-cache.json`、`write-rate.json`）隔离存放于 `~/.config/ztcli/run/` 子目录，避免修改父目录元数据，使 Windows 日常只读查询在 30 分钟内稳定复用 `acl-cache.json`；`ztcli-read doctor`、`auth login`、`auth logout` 以及 **`ztcli-write` 的全部命令** 始终强制执行完整 ACL 校验。
+| 字段                 | 类型       | 默认值   | 说明                                                                               |
+| -------------------- | ---------- | -------- | ---------------------------------------------------------------------------------- |
+| `base_url`           | `string`   | 必填     | 禅道访问地址（支持 `http://`/`https://`、内网 IP、回环地址与子路径；禁止内嵌凭据） |
+| `default_account`    | `string`   | 自动记录 | 默认登录账号                                                                       |
+| `default_output`     | `string`   | `"json"` | 默认输出格式：`json`、`md`、`table`、`text` 或 `raw-json`                          |
+| `allow_write`        | `boolean`  | `true`   | 业务写入开关，设为 `false` 时拒绝提交和预检                                        |
+| `allow_auto_relogin` | `boolean`  | `true`   | 允许用系统密钥环中已保存的密码自动重新登录                                         |
+| `keep_alive`         | `boolean`  | `true`   | 登录或已认证的业务命令成功时按需启动后台保活                                       |
+| `keep_alive_ttl`     | `string`   | `"2h"`   | 保活进程的空闲时长，正整数加 `m` 或 `h`，范围 15 分钟～8 小时                      |
+| `allowed_products`   | `number[]` | `[]`     | 允许写入的产品 ID 列表；空数组表示不限制                                           |
+| `allowed_projects`   | `number[]` | `[]`     | 允许写入的项目 ID 列表；空数组表示不限制                                           |
+| `allow_insecure_tls` | `boolean`  | `false`  | 设为 `true` 时允许自签名证书或跳过证书链校验                                       |
+| `session_store`      | `string`   | 自动维护 | 会话存储方式：`keyring`（系统密钥环）或 `file`（`~/.config/ztcli/session.json`）   |
 
-### 2. 仓库级项目配置：`.ztcli.json`
+用 `ztcli config set allowed_projects 11,12` 限制可写范围。`all` 或 `[]` 表示取消该项限制。关闭业务写入和预检使用 `ztcli config set allow_write false`。
 
-可放置在业务代码仓库根目录提交至 Git，仅用于配置默认项目/产品与分支名推断规则：
+### 仓库级配置：`.ztcli.json`（可选）
+
+放置在 Git 仓库根目录（最大 64 KiB），用于提供默认项目/产品与 Git 分支单号匹配规则：
 
 ```json
 {
-  "default_project": 100,
-  "default_product": 10,
+  "default_project": 11,
+  "default_product": 8,
+  "default_module": 2,
+  "default_build": "trunk",
+  "default_task_type": "devel",
+  "default_output": "json",
   "branch_patterns": [
     { "regex": "(?:^|/)(?:feat|task|zt)[-_#]?(\\d+)", "entity": "task" },
     { "regex": "(?:^|/)(?:fix|bug|hotfix)[-_#]?(\\d+)", "entity": "bug" },
@@ -415,245 +299,84 @@ ztcli-write comment task 1001 --file ./comment.txt --apply --if-match sha256:<64
 }
 ```
 
-为避免仓库被篡改后劫持认证目标，`.ztcli.json` 严禁包含 `url`、`host`、`account`、`password`、`token` 等任何额外字段，命中即报 `CONFIG_FORBIDDEN_KEY`（退出码 `2`）。
+- 输出格式回退优先级：CLI `-o/--output` > `.ztcli.json` `default_output` > `~/.config/ztcli/config.json` `default_output` > `json`；写命令仅支持 `json` 与 `text`，未显式传 `-o` 且配置默认值为非 `json`/`text` 时自动回退为 `json`。
+- 可选填 `base_url` 仅作团队约定参考，不会覆盖 `~/.config/ztcli/config.json` 中的用户主配置。
+- 每条分支正则的匹配时限为 100 毫秒。表达式无效或匹配超时会返回 `CONFIG_INVALID`。
+
+### 环境变量
+
+- `HTTPS_PROXY` / `HTTP_PROXY`（支持大小写）：自动启用 `undici` `EnvHttpProxyAgent` 转发请求。
+- `NODE_EXTRA_CA_CERTS`：为企业内网私有 CA 证书指定受信任根证书文件。
 
 ---
 
-## AI 编程客户端接入与权限配置
+## 输出结构与退出码
 
-### 导出 Skill
-
-```sh
-# 导出到常用客户端的用户级 Skill 目录（支持 codex / claude / cursor / agents）
-ztcli-read skill export --target codex
-
-# 或导出到指定目录（目标目录非空时默认拒绝覆盖，确需覆盖同名文件时由人工追加 --force）
-ztcli-read skill export --to ./.agents/skills/zentao-legacy-cli
-```
-
-导出结果包含全部文件的 SHA-256 摘要，随后可通过 `ztcli-read doctor -o json` 中的 `installed_skills` 检查各客户端目录已安装版本是否与 CLI 兼容（`compatible`）以及是否有可更新版本（`update_available`）。
-
-### 客户端权限配置参考
-
-- 严禁 AI 客户端调用 `ztcli-read auth` 或读写 `~/.config/ztcli/` 目录。
-- **`ztcli-write` 必须设为 `prompt` / `ask`（每次执行均需人工审批确认），绝不可加入自动允许列表。**
-- 将 `ztcli-read file` 与 `ztcli-read skill` 设为人工确认；其余 7 个只读查询与草稿命令可按需允许自动执行。
-
-<details>
-<summary><strong>OpenAI Codex CLI（<code>~/.codex/rules/ztcli.rules</code>）</strong></summary>
-
-不要对 `ztcli-read` 配置无子命令限定的宽泛允许规则（否则前置全局选项如 `ztcli-read -o json auth login` 可能绕过子命令拦截）。请使用 Codex 官方嵌套候选前缀语法，仅精确放行 7 个只读子命令：
-
-```python
-prefix_rule(pattern=["ztcli-read", "auth"], decision="forbidden", justification="登录和注销仅允许人工在独立终端执行")
-prefix_rule(pattern=["ztcli-write"], decision="prompt", justification="所有受限写入预览与提交均须人工审批确认")
-prefix_rule(pattern=["ztcli-read", "file"], decision="prompt", justification="下载附件需人工确认")
-prefix_rule(pattern=["ztcli-read", "skill"], decision="prompt", justification="导出 Skill 文件需人工确认")
-prefix_rule(
-    pattern=["ztcli-read", ["my", "task", "story", "bug", "draft", "probe", "doctor"]],
-    decision="allow",
-    justification="仅放行独立只读命令行工具的 7 项查询、草稿、探测与诊断子命令",
-)
-```
-
-配置后可使用 `codex execpolicy check` 验证实际判定结果：
-
-```sh
-codex execpolicy check --rules ~/.codex/rules/ztcli.rules -- ztcli-read task view 1001 -o json
-codex execpolicy check --rules ~/.codex/rules/ztcli.rules -- ztcli-read -o json auth login
-codex execpolicy check --rules ~/.codex/rules/ztcli.rules -- ztcli-write comment task 1001 --file ./note.txt -o json
-```
-
-</details>
-
-<details>
-<summary><strong>Claude Code（<code>~/.claude/settings.json</code>）</strong></summary>
+`-o json` 始终向 `stdout` 输出单个合法 JSON，告警与交互提示输出至 `stderr`：
 
 ```json
 {
-  "permissions": {
-    "allow": [
-      "Bash(ztcli-read my *)",
-      "Bash(ztcli-read task *)",
-      "Bash(ztcli-read story *)",
-      "Bash(ztcli-read bug *)",
-      "Bash(ztcli-read draft *)",
-      "Bash(ztcli-read probe *)",
-      "Bash(ztcli-read doctor)",
-      "Bash(ztcli-read doctor *)"
-    ],
-    "ask": ["Bash(ztcli-write *)", "Bash(ztcli-read file *)", "Bash(ztcli-read skill *)"],
-    "deny": [
-      "Bash(ztcli-read auth)",
-      "Bash(ztcli-read auth *)",
-      "Bash(ztcli-read * auth *)",
-      "Read(~/.config/ztcli/**)",
-      "Edit(~/.config/ztcli/**)",
-      "Write(~/.config/ztcli/**)"
-    ]
-  }
+  "schema_version": "1.0",
+  "ok": true,
+  "meta": {
+    "command": "ztcli task view",
+    "mode": "read",
+    "source_url": "https://zentao.example.internal/task-view-1001.json",
+    "spilled": false,
+    "warnings": [],
+    "session_refreshed": false
+  },
+  "data": {},
+  "error": null
 }
 ```
 
-</details>
+- `meta.mode` 取值为 `"read"`、`"write"` 或 `"dry-run"`。
+- `my` 按本人角色查询。要查其他成员的单据，使用 `task list --project` 或 `bug list --product`、`story list --product`。不指定状态时查询所有可见状态。省略必需的项目或产品编号时，使用仓库的 `default_project` 或 `default_product`。显式参数优先。
+- 列表默认每页 20 条，在客户端按已读记录筛选。`--keyword` 忽略大小写。任务、缺陷、需求、用例和 `my` 列表可用 `--date-field opened`（默认）按创建日筛选，或用 `--date-field edited` 按最后编辑日筛选。`--since` 和 `--until` 使用 `YYYY-MM-DD`，包含起止两天。单页没有匹配项时，请检查 `meta.pagination.has_more`。
+- 任务、缺陷、需求、用例、产品、项目和个人工时列表的 `--all` 从首页逐页读取，按编号去重。默认每页 100 条，`--max-items` 默认限制为筛选前 500 条。实际页长以服务端响应为准。翻页期间页码回退时保留已读结果，`meta.pagination.complete` 为 `false`。手动指定越界的 `--page` 会报错。各字段含义和示例见[查询说明](skills/zentao-legacy-cli/references/read-workflow.md)。
+- 任务、缺陷、需求详情使用 `--brief` 查看摘要，或用 `--fields` 选择顶层字段。`--brief` 不能与 `--fields` 同用。仅 `task view` 和 `bug view` 支持 `--full`，也不能与 `--brief` 同用。任务和缺陷选择 `story` 或 `story_version_drift` 时会读取关联需求。同时使用 `--full` 和 `--fields` 时，以选定字段为准。`story_version_drift` 为 `true` 表示单据关联的需求版本与当前版本不同，`false` 表示一致，`null` 表示未核对或缺少版本号。下载详情图片时不能使用 `--brief`，指定 `--fields` 时必须选中 `images`。
+- `--related` 附带当前单据的一层关联摘要，可搭配 `--brief`。使用 `--fields` 时需选中 `related`。关联内容以服务器返回的可见条目为准。
+- `draft effort` 和 `draft resolve` 的 JSON 包含 `markdown` 和 `evidence`。后者列出本地 Git 提交、已提交文件变化和工作区统计，口径见[Git 说明](skills/zentao-legacy-cli/references/effort-git.md)。默认从本地整理，`--base` 和 `--since` 不能同时指定。需要联网核对关联需求版本时，显式添加 `--check-story`，检查 `data.story_check`。
+- 个人工时通过 `effort list` 查询，按日志日期过滤。选择 `--fields work,images` 可同时查看工时内容和对应图片清单。指定 `--task` 或 `--bug` 时只查询对应单据，不能同时传分页参数。开源版 12.5.3 可以读取任务工时，缺少个人和缺陷工时接口时返回 `CAPABILITY_UNSUPPORTED`。
+- `build view` 显示版本页面返回的需求和缺陷。若 `story_total` 或 `bug_total` 大于返回的条数，请在网页核对后续页面。`case view` 和 `build view` 只接受单个编号，含图片时会返回 `images` 清单。
+- 创建需要能读取本人创建列表。单条成功返回 `created_id`，批量成功按输入顺序返回 `created_ids`，排除禅道为保留已耗工时而克隆的子任务。独立上传只用 `entity_id` 标识所属单据，文件编号请查 `file list`。
+- 服务端提示同名并指向已有单据时退出 `6`。开源版 12.5.3 拒绝同一批次内重复的任务名称时，返回校验错误，退出 `2`。写入后响应不明、编号冲突、回查失败或只创建了部分单据时退出 `8`。请先核对列表或父任务，避免重复提交。
+- 查询和多编号写入默认采用 16 KiB 的输出预算。部分查询命令可用 `--max-stdout-bytes` 调整，最高 1048576 字节。多编号写入和预检的预算固定。超出预算时先检查 `meta.spilled`，通过 `meta.spill_path` 查看完整内容。实际写入后若转存失败，CLI 会告警并在标准输出保留结果。
 
-<details>
-<summary><strong>Cursor IDE（<code>~/.cursor/permissions.json</code> 与 Cursor CLI）</strong></summary>
+### 多编号的结果与部分失败
 
-Cursor v1.3+ 桌面端采用 Allowlist-only 模式（无全局 Denylist），未列入允许列表的命令（包括 `ztcli-write`、`ztcli-read auth`、`ztcli-read file`、`ztcli-read skill`）均需人工审批确认。请在 `~/.cursor/permissions.json` 中仅填写 7 项完整 `ztcli-read <子命令>` 前缀（不要写裸 `task` 或 `doctor`）：
+任务、缺陷和需求的 `view`，以及任务和缺陷的 `edit`、`assign`、`close`，可以用空格分隔多个编号。每次最多指定 100 个不同编号，多编号写入不可同时指定 `--id`，用于多编号编辑的 `--spec` 或 `--spec-stdin` 也不能包含目标编号。只传一个编号时返回原有单条结果。
 
-```json
-{
-  "terminalAllowlist": [
-    "ztcli-read my",
-    "ztcli-read task",
-    "ztcli-read story",
-    "ztcli-read bug",
-    "ztcli-read draft",
-    "ztcli-read probe",
-    "ztcli-read doctor"
-  ]
-}
-```
+客户端按输入顺序逐单执行。JSON 的 `data.items` 包含成功项 `{id, data, warnings}`。有历史分页时，成功项另带 `pagination` 和 `next_command`。`data.errors` 包含失败项的编号、错误码和说明，`data.summary` 给出 `requested`、`succeeded`、`failed`。会话失效、未登录或参数错误时停止，`data.skipped_ids` 列出尚未执行的编号，不计入失败数。单张单据不存在或超出允许范围时继续处理其余编号。任一项失败时 `ok: false`，退出码非零。若存在写入结果未知的条目，优先退出 `8`。已成功写入的条目不会回滚。先核对失败编号的实际状态，避免整批重试。
 
-如使用 Cursor CLI 代理，可同时在 `~/.cursor/cli-config.json` 中补充针对 `ztcli-read auth` 与 `~/.config/ztcli/` 目录的拒绝规则，并始终保持 `ztcli-write` 为人工审批状态。
-
-</details>
-
----
-
-## 安全机制概述
-
-- **双包职责隔离**：`@mrhegit/ztcli-read` 不依赖 `@ztcli/protocol-write`，构建产物由 `scripts/verify-read-isolation.mjs` 自动验证不含业务写路由与写入调用；`@mrhegit/ztcli-write` 单独按需安装。
-- **会话与可选凭据隔离存储**：系统凭据库（`@napi-rs/keyring`）将短期会话（`ztcli.session.v1`，仅通过 `Cookie` 请求头传递）与可选登录密码（`ztcli.credential.v1`）分条目隔离存储；会话失效时仅在只读与写前只读预检阶段受锁与冷却保护最多自动刷新一次，认证拒绝立即清除已保存密码防锁号。无桌面 Linux `tmpfs` 模式绝不保存密码。
-- **写入作用域、计划摘要与防重放**：`ztcli-write` 强制校对 `write_scope` 开关、产品/项目白名单、动作白名单与指派人约束；每次提交必须先预览生成绑定实体状态锚点与载荷的 `plan_digest` 一次性存根（默认 300 秒过期），提交时重读核对并在互斥锁内消费，防止并发覆盖与重复提交。
-- **出站敏感信息防泄露（DLP）与频控**：内置云厂商/平台密钥、Webhook、JWT、私钥、数据库连接串、URL 凭据与查询令牌、`.env` / 行内敏感键值、高熵字符串与正文/代码块字节上限拦截，自定义正则在超时沙箱中执行；写频控状态保存在 `~/.config/ztcli/run/write-rate.json`，非幂等 `POST` 单次发送超时（15 秒）严禁自动重试，异常即返回 `WRITE_RESULT_UNKNOWN`（退出码 `8`）。
-- **只追加哈希链审计日志与输出脱敏**：写入操作在提交前、提交后、拒绝与未知状态均以 `O_APPEND` 方式追加至 `~/.config/ztcli/audit.jsonl`（单文件达 10 MiB 归档为只读 `audit-YYYYMM.jsonl` 或同月递增序号 `audit-YYYYMM-001.jsonl`），通过 `ztcli-read doctor --verify-audit` 校验 SHA-256 哈希链连续性。全局输出过滤凭据字段与控制字符，外部文本包裹 `<untrusted_zentao_data>` 边界。
-
-详细安全设计、限制条件与安全问题报告渠道请查阅 [`SECURITY.md`](SECURITY.md)。
+| 退出码 | 含义                     | 对应 `error.code`                                                                                      |
+| -----: | ------------------------ | ------------------------------------------------------------------------------------------------------ |
+|    `0` | 成功（含 `--dry-run`）   | —                                                                                                      |
+|    `1` | 协议解析或内部错误       | `INTERNAL_ERROR`、`PROTOCOL_INTEGRITY_ERROR`、`PROTOCOL_PARSE_ERROR`                                   |
+|    `2` | 参数、校验或接口兼容错误 | `INVALID_ARGUMENT`、`EMPTY_INPUT`、`VALIDATION_ERROR`、`SKILL_TARGET_EXISTS`、`CAPABILITY_UNSUPPORTED` |
+|    `3` | 未登录或会话过期         | `AUTH_REQUIRED`、`SESSION_EXPIRED`                                                                     |
+|    `4` | 配置、范围或权限限制     | `CONFIG_INVALID`、`POLICY_DENIED`、`SECURITY_CROSS_ORIGIN_REDIRECT`、`FORBIDDEN`                       |
+|    `5` | 目标单据不存在           | `NOT_FOUND`                                                                                            |
+|    `6` | 业务状态冲突             | `STATE_CONFLICT`                                                                                       |
+|    `7` | 网络错误、限流或服务端错 | `NETWORK_ERROR`、`RATE_LIMITED`、`SERVER_ERROR`                                                        |
+|    `8` | 写请求结果未知（勿重试） | `WRITE_RESULT_UNKNOWN`                                                                                 |
 
 ---
 
-## 源码编译与本地开发
+## 本地开发与构建
 
-### 开发环境要求
-
-- Node.js `>= 22.12.0`（开发构建与运行测试建议 Node.js `24.11+`）
-- pnpm `10.34.10`
-- Docker Desktop / Docker Engine（可选，仅在本地运行禅道 12.5.3 容器联调时需要）
-
-### 工作区结构（8 个 pnpm 工作区包）
-
-根工作区 `zentao-legacy-cli` 下包含 5 个内部共享包（`@ztcli/domain`、`@ztcli/security`、`@ztcli/protocol-read`、`@ztcli/protocol-write`、`@ztcli/cli-shared`）与 2 个独立 CLI 应用包（`@mrhegit/ztcli-read`、`@mrhegit/ztcli-write`），共 8 个工作区包。
-
-### 克隆、构建与本地运行
+构建工具 `tsdown` 要求 Node.js 版本满足 `^22.18.0 || ^24.11.0 || >=26.0.0`。运行已安装的 CLI 需要 Node.js 22.12.0 或更高版本。
 
 ```sh
-git clone https://github.com/mrhegit/zentao-legacy-cli.git
-cd zentao-legacy-cli
-
-# 安装工作区依赖
-pnpm install --frozen-lockfile
-
-# 同时构建 @mrhegit/ztcli-read 与 @mrhegit/ztcli-write，并同步 Skill 到只读包目录
+pnpm install
 pnpm build
-
-# 也可单独构建任一包
-pnpm --filter @mrhegit/ztcli-read build
-pnpm --filter @mrhegit/ztcli-write build
-
-# 直接通过本地入口运行
-node apps/ztcli-read/bin/ztcli-read.mjs --help
-node apps/ztcli-write/bin/ztcli-write.mjs --help
-```
-
-- 构建后分别生成 `apps/ztcli-read/dist/ztcli-read.mjs` 与 `apps/ztcli-write/dist/ztcli-write.mjs` 两个单文件 ESM 入口，并自动将根 `skills/zentao-legacy-cli/` 同步至 `apps/ztcli-read/skills/zentao-legacy-cli/`（该同步副本已列入 `.gitignore`，根目录为唯一源码真源）。
-- `@mrhegit/ztcli-read` 运行时仅外置 3 个依赖：`@napi-rs/keyring`、`undici`、`turndown`；`@mrhegit/ztcli-write` 仅外置 2 个依赖：`@napi-rs/keyring`、`undici`（不含 `turndown`）。本地开发如需直接执行 `ztcli-read` 或 `ztcli-write`，可将 `apps/ztcli-read/bin` 与 `apps/ztcli-write/bin` 加入 `PATH`。
-
-### 代码检查、类型校验与测试
-
-```sh
-# 代码格式与静态规范检查（Biome）
-pnpm biome check .
-
-# 全工作区 TypeScript 严格类型检查
-pnpm -r exec tsc --noEmit
-
-# 运行双包构建、单元测试（契约测试）与本地回环端到端测试
 pnpm test
-
-# 运行只读依赖与构建产物隔离校验
-pnpm verify:read
+pnpm exec biome check .
 ```
 
-### 本地 Docker 禅道 12.5.3 集成联调
+更多说明：
 
-仓库提供了仅限本机开发与联调的禅道 12.5.3 容器编排配置 [`tests/docker/docker-compose.zentao125.yml`](tests/docker/docker-compose.zentao125.yml)，使用容器内置 MySQL 并严格绑定本机回环地址 **`127.0.0.1:18080:80`**（严禁改为 `0.0.0.0` 或用于生产环境）：
-
-```sh
-# 启动本机禅道 12.5.3 容器（仅监听 127.0.0.1:18080）
-docker compose -f tests/docker/docker-compose.zentao125.yml up -d
-
-# 查看容器健康检查状态
-docker compose -f tests/docker/docker-compose.zentao125.yml ps
-
-# 测试完成后停止并清理容器与数据卷
-docker compose -f tests/docker/docker-compose.zentao125.yml down -v
-```
-
-> 说明：禅道开源版 12.5.3 不包含企业版专属 `effort` 工时模块，且该容器默认提供本机 HTTP 服务，仅用于本机协议对照与排查；`policy.json` 永久禁止直连 `http://` 与 `127.0.0.1`/`localhost`，自动化回归测试默认使用 `tests/contract/` 下的本地回环模拟测试运行。
-
-### 仓库目录结构
-
-```text
-zentao-legacy-cli/
-├── apps/
-│   ├── ztcli-read/               # 独立只读 npm 包（@mrhegit/ztcli-read）与 CLI 入口
-│   └── ztcli-write/              # 独立受限写入 npm 包（@mrhegit/ztcli-write）与 CLI 入口
-├── packages/
-│   ├── domain/                   # 纯领域实体、错误码与退出码 0~9 定义
-│   ├── security/                 # 策略校验、系统凭据库、会话锁、限流熔断、脱敏与审计校验
-│   ├── protocol-read/            # 禅道 4.1.3 只读协议、PHP 类型转换、表单探测、富文本与缓存
-│   ├── protocol-write/           # 受限写协议、作用域校验、出站 DLP、计划摘要存根与哈希链审计
-│   └── cli-shared/               # JSON 输出信封、错误处理建议、超长写入文件摘要与 Git 分支推断
-├── skills/
-│   └── zentao-legacy-cli/        # 配套 Agent Skill 套件（唯一源码真源）
-├── scripts/
-│   ├── read-transport.grit       # Biome Grit 静态只读传输约束规则
-│   ├── sync-read-skill.mjs       # 构建与发包前同步 Skill 目录脚本
-│   └── verify-read-isolation.mjs # 只读隔离自动化校验脚本
-├── tests/
-│   ├── fixtures/legacy413/       # 完全脱敏的合成协议夹具
-│   ├── docker/                   # 本机禅道 12.5.3 容器联调配置（127.0.0.1:18080:80）
-│   └── contract/                 # 单元测试（契约测试）与读写双端本地回环端到端测试
-└── docs/
-    └── ARCHITECTURE.md           # 架构、读写协议与输出契约技术文档
-```
-
----
-
-## 常见问题排查（FAQ）
-
-- **Q：终端或 AI 客户端提示找不到 `ztcli-read` 或 `ztcli-write` 命令怎么办？**
-  A：请在本地终端执行 `npm install -g @mrhegit/ztcli-read`（以及按需执行 `npm install -g @mrhegit/ztcli-write`），并确认 npm 全局 `bin` 目录已加入系统 `PATH`；若从源码开发，请先执行 `pnpm build` 并将 `apps/ztcli-read/bin` 与 `apps/ztcli-write/bin` 加入 `PATH`。
-- **Q：遇到退出码 `3`（`AUTH_REQUIRED` 或 `SESSION_EXPIRED`）怎么办？**
-  A：可能原因包括尚未登录、未保存密码（例如使用了 `--no-save-password` 或 Linux `tmpfs` 模式）、处于自动刷新冷却期，或禅道密码变更导致自动刷新失败（此时工具已自动清除系统凭据库中保存的密码）。请在本地独立终端重新执行 `ztcli-read auth login`。
-- **Q：为什么运行 `ztcli-write` 返回退出码 `9` 而禅道没有变化？**
-  A：`ztcli-write` 默认运行在写入前预览模式，退出码 `9` 表示预检通过并已生成 `plan_digest` 计划存根，但尚未发送写请求。请核对输出中的目标单号、提交字段与 `side_effect_warnings`，确认无误后执行返回的 `apply_command`（附加 `--apply --if-match <plan_digest>`）完成提交。
-- **Q：遇到退出码 `4`（`DLP_BLOCKED`）或 `POLICY_DENIED` 如何处理？**
-  A：`DLP_BLOCKED` 表示待提交文本命中出站敏感信息防泄露规则（具体命中项见 `error.details.rules`），请移除凭据、密钥、连接串或缩减超长代码块后重新预览；`POLICY_DENIED` 通常因为 `policy.json` 未开启 `write_scope.enabled`、动作不在 `allowed_write_actions` 或实体不在允许的产品/项目与指派范围内。
-- **Q：遇到退出码 `8`（`WRITE_RESULT_UNKNOWN`）能否直接重试？**
-  A：**严禁直接重试。** 退出码 `8` 表示非幂等写 `POST` 已发出但在超时/断连或写后回读阶段未能确认最终状态，直接重试可能产生重复备注或重复工时。请先运行 `ztcli-read` 查看对应任务或缺陷的最新记录，由人工确认是否已生效。
-- **Q：沙箱环境中的 Codex / Claude Code 无法读取系统临时目录里的图片或 `spill_path` 怎么办？**
-  A：先确认仓库 `.gitignore`（或本地 `.git/info/exclude`）已加入 `.zt-cache/`，再为查询命令追加 `--image-dir .zt-cache`，图片与超长临时文件会统一写入 `.zt-cache/`。
-- **Q：Windows 下运行 `ztcli-write` 每次约有 300–800 ms 的延迟，是否正常？**
-  A：正常。为确保写入前的策略权限校验严格可靠，`ztcli-write` 的全部命令以及 `ztcli-read` 的 `doctor`、`auth login`、`auth logout` 都会强制调用系统 PowerShell 校验 `~/.config/ztcli/policy.json` 与配置目录的 NTFS ACL；日常只读查询由于运行态文件已隔离至 `~/.config/ztcli/run/`，在指纹未变且 30 分钟内会稳定复用 `run/acl-cache.json`。
-
----
-
-## 文档导航
-
-- 架构与读写协议文档：[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-- 安全政策：[`SECURITY.md`](SECURITY.md)
-- 变更日志：[`CHANGELOG.md`](CHANGELOG.md)
-- 开源许可：[`LICENSE`](LICENSE)
+- 安全边界与凭据管理：[SECURITY.md](SECURITY.md)
+- 系统架构与协议细节：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Agent Skill 入口：[skills/zentao-legacy-cli/SKILL.md](skills/zentao-legacy-cli/SKILL.md)

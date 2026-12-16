@@ -2,8 +2,8 @@
 # 安全警示：严禁将端口改为 0.0.0.0 或暴露至局域网/公网，严禁在生产环境使用本配置。
 # 使用说明：
 #   1. 开源版 12.5.3 不包含企业版工时（effort）模块，工时相关接口需结合企业版或本地桩服务验证。
-#   2. 容器默认仅提供明文 HTTP；CLI 的 policy.json 强制要求 HTTPS 并禁止直接连接回环地址，
-#      因此本容器仅用于本地反向代理或协议字段对照验证。
+#   2. 容器默认提供本机回环 HTTP（http://127.0.0.1:18080），可通过 ztcli config set base_url http://127.0.0.1:18080
+#      或 ztcli auth login --url http://127.0.0.1:18080 直接连接，用于本地协议字段对照验证。
 # 启动命令：docker compose -f tests/docker/docker-compose.zentao125.yml up -d
 # 停止并清理：docker compose -f tests/docker/docker-compose.zentao125.yml down -v
 
