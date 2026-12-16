@@ -7,7 +7,6 @@
   "dependencies": {
     "@ztcli/domain": "workspace:*",
     "@ztcli/security": "workspace:*",
-    "@ztcli/protocol-read": "workspace:*",
-    "zod": "^4.6.0"
+    "@ztcli/protocol-read": "workspace:*"
   }
 }

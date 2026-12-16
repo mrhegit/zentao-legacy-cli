@@ -93,12 +93,14 @@ export type Bug = Detail & {
   story?: Story | null;
 };
 
-// 缺少任一版本号时无法证实漂移，不能把 PHP 的零值当成真实版本。
-export function storyVersionDrift(task: Detail, story: Detail): boolean {
-  return (
-    task.story_id === story.id &&
-    task.story_version !== null &&
-    story.version !== null &&
-    task.story_version !== story.version
-  );
+export function storyVersionDrift(item: Detail, story: Detail | null): boolean | null {
+  if (
+    !story ||
+    item.story_id !== story.id ||
+    item.story_version === null ||
+    story.version === null
+  ) {
+    return null;
+  }
+  return item.story_version !== story.version;
 }

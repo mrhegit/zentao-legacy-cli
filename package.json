@@ -7,9 +7,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "pnpm --filter @mrhegit/ztcli-read build && pnpm --filter @mrhegit/ztcli-write build",
-    "test": "pnpm build && vitest run",
-    "verify:read": "node scripts/verify-read-isolation.mjs"
+    "build": "pnpm --filter @mrhegit/ztcli build",
+    "test": "pnpm build && vitest run"
   },
   "devDependencies": {
     "@ztcli/domain": "workspace:*",

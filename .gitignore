@@ -6,11 +6,9 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
-apps/ztcli-read/skills/
-apps/ztcli-read/README.md
-apps/ztcli-read/LICENSE
-apps/ztcli-write/README.md
-apps/ztcli-write/LICENSE
+apps/ztcli/skills/
+apps/ztcli/README.md
+apps/ztcli/LICENSE
 
 # Test & coverage
 coverage/
@@ -30,13 +28,11 @@ temp/
 *.key
 *credentials*
 *secret*
-policy.local.json
 
 # Logs
 *.log
 npm-debug.log*
 pnpm-debug.log*
-audit*.jsonl
 
 # OS & Editors
 .DS_Store

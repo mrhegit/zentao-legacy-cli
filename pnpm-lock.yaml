@@ -39,7 +39,7 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@22.20.8)(vite@8.4.3(@types/node@22.20.8))
 
-  apps/ztcli-read:
+  apps/ztcli:
     dependencies:
       '@napi-rs/keyring':
         specifier: ^2.1.3
@@ -47,37 +47,6 @@ importers:
       turndown:
         specifier: ^7.2.5
         version: 7.2.5
-      undici:
-        specifier: ^7.30.5
-        version: 7.30.5
-    devDependencies:
-      '@ztcli/cli-shared':
-        specifier: workspace:*
-        version: link:../../packages/cli-shared
-      '@ztcli/domain':
-        specifier: workspace:*
-        version: link:../../packages/domain
-      '@ztcli/protocol-read':
-        specifier: workspace:*
-        version: link:../../packages/protocol-read
-      '@ztcli/security':
-        specifier: workspace:*
-        version: link:../../packages/security
-      cheerio:
-        specifier: ^1.2.0
-        version: 1.2.0
-      commander:
-        specifier: ^15.1.0
-        version: 15.1.0
-      zod:
-        specifier: ^4.6.0
-        version: 4.6.7
-
-  apps/ztcli-write:
-    dependencies:
-      '@napi-rs/keyring':
-        specifier: ^2.1.3
-        version: 2.1.3
       undici:
         specifier: ^7.30.5
         version: 7.30.5
@@ -157,9 +126,6 @@ importers:
       '@ztcli/security':
         specifier: workspace:*
         version: link:../security
-      zod:
-        specifier: ^4.6.0
-        version: 4.6.7
 
   packages/security:
     dependencies:

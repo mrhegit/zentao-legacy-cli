@@ -1,647 +1,948 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { inspectBundledSkill, skillManifest } from "../../apps/ztcli/src/local.js";
+import { startZenTaoMockServer, type ZenTaoMockServer } from "./helpers/zentao-mock-server.js";
 
-const home = await mkdtemp(join(tmpdir(), "ztcli-local-"));
-const config = join(home, ".config", "ztcli");
-const keyringFile = join(home, "ztcli-mock-keyring.json");
-const cli = resolve("apps/ztcli-read/dist/ztcli-read.mjs");
-const mock = new URL("./loopback.mjs", import.meta.url).href;
-const site = "https://zentao.example.invalid";
-const entryKey = `${site}|demo`;
-const rich = await readFile("tests/fixtures/legacy413/rich.html.txt", "utf8");
-const task = await readFile("tests/fixtures/legacy413/wire-task.json", "utf8");
-const probe = await readFile("tests/fixtures/legacy413/probe-form.html", "utf8");
-const routes: string[] = [];
-let port = 0;
-let active = 0;
-let peak = 0;
-let sidSeq = 0;
-let validSid = "sid-initial";
-let loginCount = 0;
-let loginMode: "ok" | "auth_fail" | "server_error" = "ok";
-let loginDelayMs = 0;
-let enforceCookie = false;
+const cli = resolve("apps/ztcli/dist/ztcli.mjs");
 
-async function readKeyring(): Promise<Record<string, Record<string, string>>> {
-  if (!existsSync(keyringFile)) return {};
-  return JSON.parse(await readFile(keyringFile, "utf8"));
-}
+let workDir: string;
+let homeDir: string;
+let keyringFile: string;
+let preloadHref: string;
+let server: ZenTaoMockServer;
 
-async function writeKeyring(store: Record<string, Record<string, string>>) {
-  await writeFile(keyringFile, JSON.stringify(store, null, 2), { mode: 0o600 });
-}
+type RunOptions = {
+  expectExit?: number;
+  stdin?: string;
+  keyringFail?: boolean;
+  credentialReadOnly?: boolean;
+  expectJson?: boolean;
+  cwd?: string;
+};
 
-async function resetRuntimeState() {
-  await rm(join(config, "runtime-state.json"), { force: true });
-  await rm(join(config, "run", "runtime-state.json"), { force: true });
-}
+type CliJsonEnvelope = {
+  ok: boolean;
+  meta: Record<string, unknown>;
+  // biome-ignore lint/suspicious/noExplicitAny: 端到端测试按各子命令断言异构 JSON data 字段
+  data: any;
+  error: {
+    code: string;
+    message: string;
+    retryable: boolean;
+    details: Record<string, unknown>;
+  };
+};
 
-const server = createServer(async (req, res) => {
-  routes.push(`${req.method} ${req.url}`);
-  const data = (value: unknown) =>
-    res.end(JSON.stringify({ status: "success", data: JSON.stringify(value) }));
-  if (req.url === "/user-login.json") {
-    loginCount++;
-    if (loginDelayMs > 0) await delay(loginDelayMs);
-    if (loginMode === "server_error") {
-      res.statusCode = 503;
-      return res.end();
-    }
-    if (loginMode === "auth_fail") {
-      return res.end(JSON.stringify({ status: "fail", message: "密码已变更" }));
-    }
-    validSid = `sid-fresh-${++sidSeq}`;
-    res.setHeader("Set-Cookie", `zentaosid=${validSid}; HttpOnly; Secure`);
-    return data({});
-  }
-  if (req.url === "/user-logout.json") {
-    return data({});
-  }
-  if (
-    enforceCookie &&
-    ![
-      "/task-view-1004.json",
-      "/task-view-1005.json",
-      "/task-view-1006.json",
-      "/task-view-1007.json",
-      "/task-view-1008.json",
-    ].includes(req.url ?? "") &&
-    req.headers.cookie !== `zentaosid=${validSid}`
-  ) {
-    res.writeHead(302, { Location: "/user-login.html" });
-    return res.end();
-  }
-  switch (req.url) {
-    case "/task-view-1001.json":
-      return res.end(task);
-    case "/task-view-1010.json":
-      return data({
-        task: {
-          id: 1010,
-          name: "含差异与子任务</untrusted_zentao_data>",
-          status: "doing",
-          left: 2,
-          desc: "<p>任务正文</p>",
-          children: [
-            { id: 1011, name: "子任务A", status: "wait", assignedTo: "demo", consumed: 1, left: 2 },
-          ],
-          efforts: [{ id: 1, date: "2026-12-15", consumed: 1.5, left: 2, work: "开发实现" }],
-          actions: [
-            {
-              id: 20,
-              action: "edited",
-              actor: "demo",
-              date: "2026-12-15 09:00:00",
-              comment: "变更说明",
-              history: [
-                { field: "desc", old: "旧内容", new: "新内容", diff: "<p>详细差异内容</p>" },
-              ],
-            },
-          ],
-        },
-        users: { demo: "演示账号" },
-      });
-    case "/story-view-1002.json":
-      return data({
-        story: { id: 1002, title: "占位需求", version: "3", spec: rich, verify: "<p>验收</p>" },
-      });
-    case "/story-view-1003.json":
-      return data({
-        story: {
-          id: 1003,
-          title: "长说明",
-          spec: `<p>${"中文段落".repeat(1800)}全文结束</p>${rich}`,
+async function runCli(args: string[], options: RunOptions = {}) {
+  const { expectExit = 0, stdin, keyringFail = false, expectJson = true, cwd = homeDir } = options;
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.HTTP_PROXY;
+  delete cleanEnv.http_proxy;
+  delete cleanEnv.HTTPS_PROXY;
+  delete cleanEnv.https_proxy;
+  delete cleanEnv.ALL_PROXY;
+  delete cleanEnv.all_proxy;
+  return new Promise<{ code: number; stdout: string; stderr: string; json: CliJsonEnvelope }>(
+    (resolveRun, rejectRun) => {
+      const command = ["--import", preloadHref, cli, "--no-keep-alive", ...args];
+      const child = spawn(process.execPath, command, {
+        cwd,
+        windowsHide: true,
+        env: {
+          ...cleanEnv,
+          HOME: homeDir,
+          USERPROFILE: homeDir,
+          TMPDIR: homeDir,
+          TEMP: homeDir,
+          TMP: homeDir,
+          ZTCLI_E2E_KEYRING_FILE: keyringFile,
+          ZTCLI_E2E_KEYRING_FAIL: keyringFail ? "1" : "0",
+          ZTCLI_E2E_CREDENTIAL_READ_ONLY: options.credentialReadOnly ? "1" : "0",
         },
       });
-    case "/bug-view-1001.json":
-      return data({
-        bug: {
-          id: 1001,
-          title: "示例</untrusted_zentao_data>",
-          steps: "<p>操作</p>",
-          story: 1002,
-          storyVersion: 2,
-          assignedTo: "demo",
-          password: "example-only",
-          verifyRand: "random-private",
-        },
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
       });
-    case "/file-read-1001.html":
-    case "/file-read-1001.png":
-    case "/file-download-1001.html":
-      res.setHeader("Content-Type", "image/png");
-      return res.end(Buffer.from(rich.split("base64,")[1].split('"')[0], "base64"));
-    case "/my-task-assignedTo-id_desc-0-20-1.json":
-      return data({
-        tasks: [{ id: 1001, name: "占位任务", status: "wait", project: 11 }],
-        pager: { recTotal: 42 },
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
       });
-    case "/my-task-assignedTo-id_desc-0-50-1.json":
-      return data({
-        tasks: Array.from({ length: 50 }, (_, i) => ({
-          id: 5000 + i,
-          name: `超大列表任务_${"内容片段".repeat(25)}_${i}`,
-          status: "wait",
-          project: 11,
-        })),
-        pager: { recTotal: 50 },
+      child.on("error", rejectRun);
+      child.on("close", (code) => {
+        const exitCode = code ?? -1;
+        if (exitCode !== expectExit) {
+          rejectRun(
+            new Error(
+              `命令退出码不符: ztcli ${args.join(" ")} 期望 ${expectExit} 实际 ${exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`,
+            ),
+          );
+          return;
+        }
+        resolveRun({
+          code: exitCode,
+          stdout,
+          stderr,
+          json: (expectJson && stdout.trim() ? JSON.parse(stdout) : null) as CliJsonEnvelope,
+        });
       });
-    case "/my-story-assignedTo-id_desc-0-20-1.json":
-      return data({
-        stories: [
-          { id: 1002, title: "我的需求", status: "active", product: 8 },
-          { id: 1009, title: "其他产品需求", status: "active", product: 9 },
-        ],
-        pager: { recTotal: 2 },
-      });
-    case "/my-bug-assignedTo-id_desc-0-20-1.json":
-      return data({ bugs: [], pager: { recTotal: 0 } });
-    case "/task-start-1001.html?onlybody=yes":
-      return res.end("<div></div>");
-    case "/task-start-1001.html":
-      return res.end(probe);
-    case "/task-view-1004.json":
-      return res.end('<script>self.location="/user-login.html"</script>');
-    case "/task-view-1005.json":
-      res.writeHead(302, { Location: "https://zentao.example.invalid:444/user-login.html" });
-      return res.end();
-    case "/task-view-1006.json":
-      return res.end('{"status":"success","data":"{}","md5":"0"}');
-    case "/task-view-1007.json":
-      return res.end('<script>alert("状态冲突")</script>');
-    case "/my-task.json":
-      active++;
-      peak = Math.max(active, peak);
-      await delay(140);
-      active--;
-      return data({ tasks: [] });
-    case "/task-view-1008.json":
-      res.statusCode = 503;
-      return res.end();
-    default:
-      res.statusCode = 404;
-      return res.end();
-  }
-});
+      if (stdin !== undefined) {
+        child.stdin.end(stdin);
+      } else {
+        child.stdin.end();
+      }
+    },
+  );
+}
 
 beforeAll(async () => {
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("回环服务器未启动");
-  port = address.port;
-  await mkdir(config, { recursive: true, mode: 0o700 });
+  workDir = await mkdtemp(join(tmpdir(), "ztcli-e2e-"));
+  homeDir = join(workDir, "home");
+  await mkdir(homeDir, { recursive: true });
+  keyringFile = join(workDir, "mock-keyring.json");
+
+  // 构造仅拦截 @napi-rs/keyring 的轻量子进程预加载桩，网络请求直连真实本地 Mock Server。
+  const mockKeyringPath = join(workDir, "keyring-stub.mjs");
+  const preloadPath = join(workDir, "preload.mjs");
   await writeFile(
-    join(config, "policy.json"),
-    JSON.stringify({
-      schema_version: 1,
-      allowed_host: site,
-      read_scope: {},
-      write_scope: {},
-      rate_limit: {},
-      dlp: { enabled: true },
-    }),
-    { mode: 0o400 },
+    mockKeyringPath,
+    `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const file = () => process.env.ZTCLI_E2E_KEYRING_FILE;
+const shouldFail = () => process.env.ZTCLI_E2E_KEYRING_FAIL === "1";
+const load = () => (existsSync(file()) ? JSON.parse(readFileSync(file(), "utf8")) : {});
+export class Entry {
+  constructor(service, name) {
+    this.service = service;
+    this.name = name;
+    this.readOnly = service === "ztcli.credential.v1" && process.env.ZTCLI_E2E_CREDENTIAL_READ_ONLY === "1";
+  }
+  getPassword() {
+    if (shouldFail()) throw new Error("keyring unavailable");
+    const store = load();
+    return store[this.service]?.[this.name] ?? null;
+  }
+  setPassword(val) {
+    if (shouldFail() || this.readOnly) throw new Error("keyring unavailable");
+    const store = load();
+    store[this.service] ??= {};
+    store[this.service][this.name] = val;
+    writeFileSync(file(), JSON.stringify(store, null, 2));
+  }
+  deletePassword() {
+    if (shouldFail() || this.readOnly) throw new Error("keyring unavailable");
+    const store = load();
+    if (!store[this.service] || !(this.name in store[this.service])) return false;
+    delete store[this.service][this.name];
+    writeFileSync(file(), JSON.stringify(store, null, 2));
+    return true;
+  }
+}
+`,
   );
-  await writeFile(join(config, "config.json"), JSON.stringify({ default_account: "demo" }), {
-    mode: 0o600,
+  await writeFile(
+    preloadPath,
+    `
+import { registerHooks } from "node:module";
+const stubUrl = ${JSON.stringify(pathToFileURL(mockKeyringPath).href)};
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "@napi-rs/keyring") return { shortCircuit: true, url: stubUrl };
+    return next(specifier, context);
+  },
+});
+`,
+  );
+  preloadHref = pathToFileURL(preloadPath).href;
+
+  execFileSync("git", ["init", "-q", "-b", "feat/zt-1001-e2e"], {
+    cwd: homeDir,
+    windowsHide: true,
   });
-  execFileSync("git", ["init", "-q", "-b", "feat/zt-1001-test"], { cwd: home });
-  // loopback.mjs 校验 tmpdir/homedir 与 cwd 同为临时沙箱 home，因此将默认缓存前缀一并加入测试仓库忽略规则。
-  await writeFile(join(home, ".gitignore"), ".zt-cache/\nztcli-cache-*/\n");
+  await writeFile(join(homeDir, "README.txt"), "init\n");
   execFileSync(
     "git",
-    ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "add", ".gitignore"],
-    { cwd: home },
+    ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "add", "README.txt"],
+    { cwd: homeDir, windowsHide: true },
   );
   execFileSync(
     "git",
-    [
-      "-c",
-      "user.name=Demo",
-      "-c",
-      "user.email=demo@example.invalid",
-      "commit",
-      "-q",
-      "-m",
-      "初始提交",
-    ],
-    { cwd: home },
+    ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "commit", "-q", "-m", "init"],
+    { cwd: homeDir, windowsHide: true },
   );
+
+  server = await startZenTaoMockServer({
+    profile: "oss125",
+    nextLoginSid: "sid-e2e-001",
+    currentAccount: "demo",
+  });
 });
 
 afterAll(async () => {
-  await new Promise<void>((done) => server.close(() => done()));
-  await rm(home, { recursive: true, force: true });
+  await server.stop();
+  await rm(workDir, { recursive: true, force: true, maxRetries: 5 });
 });
 
-async function run(command: string, exit = 0, tty = false, expectJson = true) {
-  const proc = spawn(process.execPath, ["--import", mock, cli, ...command.split(" ")], {
-    cwd: home,
-    windowsHide: true,
-    timeout: 15000,
-    env: {
-      SystemRoot: process.env.SystemRoot,
-      PATH: process.env.PATH,
-      HOME: home,
-      USERPROFILE: home,
-      TMPDIR: home,
-      TEMP: home,
-      TMP: home,
-      MOCK_PORT: String(port),
-      MOCK_TTY: tty ? "1" : "0",
-      ZTCLI_MOCK_KEYRING_FILE: keyringFile,
-    },
-  });
-  proc.stdin.end();
-  let out = "";
-  let err = "";
-  proc.stdout.setEncoding("utf8").on("data", (chunk) => {
-    out += chunk;
-  });
-  proc.stderr.setEncoding("utf8").on("data", (chunk) => {
-    err += chunk;
-  });
-  const code = await new Promise((done, fail) => {
-    proc.once("close", done);
-    proc.once("error", fail);
-  });
-  expect(code, `${command} ${out.slice(0, 850)} ${err}`).toBe(exit);
-  expect(out + err).not.toMatch(/example-only|random-private|iVBOR|placeholder-token|sid-fresh-/);
-  if (!expectJson) return { json: null, err, out };
-  const json = JSON.parse(out);
-  expect(json.schema_version).toBe("1.0");
-  expect(json.ok).toBe(exit === 0);
-  if (exit)
-    expect(json.error).toMatchObject({
-      retryable: expect.any(Boolean),
-      requires_human: expect.any(Boolean),
-      remediation: expect.any(String),
+beforeEach(async () => {
+  server.reset({ profile: "oss125", nextLoginSid: "sid-e2e-001", currentAccount: "demo" });
+  await rm(join(homeDir, ".config"), { recursive: true, force: true });
+  await rm(keyringFile, { force: true });
+});
+
+describe("单包 ztcli 端到端全链路（配置、认证、只读、写入、附件与草稿）", () => {
+  it("非业务写命令拒绝 --dry-run，不能修改配置或发起登录", async () => {
+    const result = await runCli(["config", "set", "base_url", server.baseUrl, "--dry-run"], {
+      expectExit: 2,
     });
-  return { json, err, out };
-}
-
-it("认证仅限交互式登录，logout 双清零，诊断核验凭据状态、Skill 语义化版本与审计", async () => {
-  expect((await run("auth login", 3)).json.error.requires_human).toBe(true);
-  const badPasswordFlag = await run("auth login --password example-only", 2);
-  expect(badPasswordFlag.json.error.message).toContain("--password");
-  const logged = await run("auth login", 0, true);
-  expect(logged.json.data).toMatchObject({
-    origin: site,
-    account: "demo",
-    session_store: "keyring",
-    credential_saved: true,
-    auto_relogin_enabled: true,
-    last_refreshed_at: null,
-  });
-  expect(logged.err).toContain("系统凭据库");
-
-  const statusBefore = (await run("auth status")).json.data;
-  expect(statusBefore).toMatchObject({
-    logged_in: true,
-    session_store: "keyring",
-    origin: site,
-    account: "demo",
-    credential_saved: true,
-    auto_relogin_enabled: true,
-  });
-  expect(statusBefore).not.toHaveProperty("session_present");
-
-  const logout = (await run("auth logout")).json.data;
-  expect(logout).toEqual({
-    server_revoked: true,
-    session_cleared: true,
-    credential_cleared: true,
-  });
-  const storeAfterLogout = await readKeyring();
-  expect(storeAfterLogout["ztcli.session.v1"]?.[entryKey]).toBeUndefined();
-  expect(storeAfterLogout["ztcli.credential.v1"]?.[entryKey]).toBeUndefined();
-  expect(routes.filter((r) => r.startsWith("POST"))).toEqual(["POST /user-login.json"]);
-  expect(routes).toContain("GET /user-logout.json");
-
-  const noSave = await run("auth login --no-save-password", 0, true);
-  expect(noSave.json.data).toMatchObject({
-    credential_saved: false,
-    auto_relogin_enabled: false,
-  });
-  expect(noSave.err).toContain("--no-save-password");
-  expect((await readKeyring())["ztcli.credential.v1"]?.[entryKey]).toBeUndefined();
-
-  const exported = (await run("skill export --target codex")).json.data;
-  expect(exported.directory).toMatch(/zentao-legacy-cli$/);
-  expect(exported.checksums["SKILL.md"]).toMatch(/^[a-f0-9]{64}$/);
-  const doc = (await run("doctor --verify-audit")).json.data;
-  expect(doc).toMatchObject({
-    session_present: true,
-    session_store: "keyring",
-    credential_saved: false,
-    auto_relogin_enabled: false,
-    audit: { status: "not_initialized", verified: true, entries: 0 },
-  });
-  expect(doc.installed_skills).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        target: "codex",
-        path: expect.stringMatching(/zentao-legacy-cli$/),
-        skill_version: "1.0.0",
-        max_cli_major: 1,
-        compatible: true,
-        update_available: false,
-      }),
-    ]),
-  );
-}, 20000);
-
-it("拦截登录脚本、跨源、篡改、冲突和资源缺失，保证单一 JSON 与顶层 server_excerpt", async () => {
-  await resetRuntimeState();
-  for (const [id, exit, code] of [
-    [1004, 3, "SESSION_EXPIRED"],
-    [1005, 4, "SECURITY_CROSS_ORIGIN_REDIRECT"],
-    [1006, 1, "PROTOCOL_INTEGRITY_ERROR"],
-    [1007, 6, "STATE_CONFLICT"],
-    [9999, 5, "NOT_FOUND"],
-  ] as const) {
-    const res = await run(`task view ${id}`, exit);
-    expect(res.json.error.code).toBe(code);
-    if (code === "STATE_CONFLICT") {
-      expect(res.json.error.server_excerpt).toContain("状态冲突");
-    }
-  }
-}, 15000);
-
-it("会话有效与超本地初始 TTL 但服务端仍有效时不重登；服务端失效自动刷新、并发去重、冷却与失败分类", async () => {
-  try {
-    await resetRuntimeState();
-    enforceCookie = true;
-    loginMode = "ok";
-    loginDelayMs = 0;
-
-    // 1. 正常登录保存会话与密码
-    await run("auth login", 0, true);
-    const loginsAfterAuth = loginCount;
-
-    // 2. 会话有效不重登
-    const validRes = await run("task view 1001");
-    expect(validRes.json.meta.session_refreshed).toBe(false);
-    expect(validRes.err).not.toContain("自动刷新登录");
-    expect(loginCount).toBe(loginsAfterAuth);
-
-    // 3. 超过本地初始 8 小时 TTL 但服务端仍有效时（Keyring 模式）不提前淘汰也不重登
-    const store = await readKeyring();
-    const oldSession = JSON.parse(store["ztcli.session.v1"][entryKey]);
-    oldSession.issued_at = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    oldSession.expires_at = new Date(Date.now() - 16 * 60 * 60 * 1000).toISOString();
-    store["ztcli.session.v1"][entryKey] = JSON.stringify(oldSession);
-    await writeKeyring(store);
-    const pastTtlRes = await run("task view 1001");
-    expect(pastTtlRes.json.meta.session_refreshed).toBe(false);
-    expect(loginCount).toBe(loginsAfterAuth);
-
-    // 4. auth check --no-refresh 在服务端失效时不触发自动刷新
-    validSid = "sid-rotated-1";
-    const noRefresh = await run("auth check --no-refresh", 3);
-    expect(noRefresh.json.error.code).toBe("SESSION_EXPIRED");
-    expect(loginCount).toBe(loginsAfterAuth);
-
-    // 5. 服务端失效自动刷新成功、重试原请求，stdout 纯净且仅 stderr 输出一行提示
-    const refreshed = await run("task view 1001");
-    expect(refreshed.json.meta.session_refreshed).toBe(true);
-    expect(refreshed.json.meta.warnings).toEqual([]);
-    expect(refreshed.err).toContain("会话已失效，已通过系统凭据库自动刷新登录。");
-    expect(loginCount).toBe(loginsAfterAuth + 1);
-    const statusAfterRefresh = (await run("auth status")).json.data;
-    expect(statusAfterRefresh.last_refreshed_at).toBeTruthy();
-
-    // 6. 冷却期内再次失效不重复发起登录请求
-    validSid = "sid-rotated-cooldown";
-    const inCooldown = await run("task view 1001", 3);
-    expect(inCooldown.json.error.code).toBe("SESSION_EXPIRED");
-    expect(inCooldown.json.error.details.reason).toBe("cooldown");
-    expect(loginCount).toBe(loginsAfterAuth + 1);
-
-    // 7. 3 进程并发遇到会话失效时，在会话锁内双检去重，仅发起 1 次登录
-    await resetRuntimeState();
-    validSid = "sid-rotated-concurrent";
-    loginDelayMs = 120;
-    const loginsBeforeConcurrent = loginCount;
-    const concurrentResults = await Promise.all([
-      run("task view 1001"),
-      run("task view 1001"),
-      run("task view 1001"),
-    ]);
-    loginDelayMs = 0;
-    expect(loginCount).toBe(loginsBeforeConcurrent + 1);
-    expect(concurrentResults.filter((r) => r.json.meta.session_refreshed)).toHaveLength(1);
-    expect(
-      concurrentResults.filter((r) => r.err.includes("会话已失效，已通过系统凭据库自动刷新登录。")),
-    ).toHaveLength(1);
-
-    // 8. 503 网络/服务端瞬时异常：保留已保存密码，返回退出码 7
-    await resetRuntimeState();
-    validSid = "sid-rotated-503";
-    loginMode = "server_error";
-    const err503 = await run("task view 1001", 7);
-    expect(err503.json.error.code).toBe("SERVER_ERROR");
-    expect((await readKeyring())["ztcli.credential.v1"]?.[entryKey]).toBeTruthy();
-
-    // 9. 密码变更致认证拒绝：立即清除已保存密码与会话防锁号，返回退出码 3
-    await resetRuntimeState();
-    validSid = "sid-rotated-authfail";
-    loginMode = "auth_fail";
-    const authFail = await run("task view 1001", 3);
-    expect(authFail.json.error.code).toBe("AUTH_REQUIRED");
-    expect(authFail.json.error.requires_human).toBe(true);
-    expect(authFail.json.error.remediation).toContain("已清除系统凭据库中保存的密码以防止账号锁定");
-    const storeAfterFail = await readKeyring();
-    expect(storeAfterFail["ztcli.credential.v1"]?.[entryKey]).toBeUndefined();
-    expect(storeAfterFail["ztcli.session.v1"]?.[entryKey]).toBeUndefined();
-
-    // 10. tmpfs 模式绝不保存或读取密码：Linux 返回未保存密码状态，非 Linux 平台按策略拒绝
-    loginMode = "ok";
-    await writeFile(
-      join(config, "config.json"),
-      JSON.stringify({ default_account: "demo", session_store: "tmpfs" }),
-      { mode: 0o600 },
+    expect(result.json.error.code).toBe("INVALID_ARGUMENT");
+    const login = await runCli(
+      [
+        "--dry-run",
+        "auth",
+        "login",
+        "--url",
+        server.baseUrl,
+        "--account",
+        "demo",
+        "--password-stdin",
+      ],
+      { stdin: "example-only\n", expectExit: 2 },
     );
-    if (process.platform === "linux") {
-      const tmpfsStatus = (await run("auth status")).json.data;
-      expect(tmpfsStatus).toMatchObject({
-        logged_in: false,
-        session_store: "tmpfs",
-        credential_saved: false,
+    expect(login.json.error.code).toBe("INVALID_ARGUMENT");
+    expect(existsSync(keyringFile)).toBe(false);
+    expect(existsSync(join(homeDir, ".config", "ztcli", "config.json"))).toBe(false);
+  });
+
+  it("完成 config -> auth login(--password-stdin) -> doctor -> my -> view -> comment -> task start(--dry-run/直写) -> file download/upload -> auth logout 完整闭环", async () => {
+    // 1. config set / show
+    const setUrl = await runCli(["config", "set", "base_url", server.baseUrl]);
+    expect(setUrl.json.ok).toBe(true);
+    expect(setUrl.json.data.config.base_url).toBe(server.baseUrl);
+    expect(setUrl.json.data.config.allow_write).toBe(true);
+
+    const shown = await runCli(["config", "show"]);
+    expect(shown.json.data.initialized).toBe(true);
+    expect(shown.json.data.config.base_url).toBe(server.baseUrl);
+
+    // 2. 禁止明文 --password 参数，支持 --password-stdin 登录
+    const badFlag = await runCli(["auth", "login", "--password", "secret"], { expectExit: 2 });
+    expect(badFlag.json.error.code).toBe("INVALID_ARGUMENT");
+
+    const loginRes = await runCli(["auth", "login", "--account", "demo", "--password-stdin"], {
+      stdin: "example-only\n",
+    });
+    expect(loginRes.json.ok).toBe(true);
+    expect(loginRes.json.data).toMatchObject({
+      account: "demo",
+      session_store: "keyring",
+      credential_saved: true,
+      auto_relogin_enabled: true,
+    });
+
+    // 3. auth status / check / doctor
+    const statusRes = await runCli(["auth", "status"]);
+    expect(statusRes.json.data.logged_in).toBe(true);
+    expect(statusRes.json.data.auto_relogin_enabled).toBe(true);
+
+    const checkRes = await runCli(["auth", "check"]);
+    expect(checkRes.json.data.online).toBe(true);
+
+    const doctorRes = await runCli(["doctor"]);
+    expect(doctorRes.json.data).toMatchObject({
+      config_valid: true,
+      allow_write: true,
+      session_present: true,
+      session_store: "keyring",
+    });
+
+    // 4. my tasks / task view（分支自动推断单号 1001 + 联查关联需求 --full，纯干净 JSON 无 XML）
+    const myTasks = await runCli(["my", "tasks"]);
+    expect(myTasks.json.ok).toBe(true);
+    expect(myTasks.json.data.length).toBeGreaterThan(0);
+    expect(myTasks.stdout).not.toContain("<untrusted_zentao_data");
+
+    const taskView = await runCli(["task", "view", "--full"]);
+    expect(taskView.json.meta.inferred_from_branch).toBe("feat/zt-1001-e2e");
+    expect(taskView.json.data.id).toBe(1001);
+    expect(taskView.json.data.story.id).toBe(3001);
+    expect(taskView.stdout).not.toContain("<untrusted_zentao_data");
+
+    // 5. probe 正常探测且无多余预读
+    const probeRes = await runCli(["probe", "task", "start", "1001"]);
+    expect(probeRes.json.ok).toBe(true);
+    expect(probeRes.json.data.fields.length).toBeGreaterThan(0);
+
+    // 6. 单包内置写命令：--dry-run 退出码 0 且不发写 POST；直写立刻更新服务端状态
+    server.clearLogs();
+    const dryRun = await runCli(["task", "start", "1001", "--left", "4", "--dry-run"]);
+    expect(dryRun.json.ok).toBe(true);
+    expect(dryRun.json.meta.mode).toBe("dry-run");
+    expect(dryRun.json.data.dry_run).toBe(true);
+    expect(server.postLog).toHaveLength(0);
+    expect(server.getState().tasks[1001].status).toBe("wait");
+
+    const started = await runCli(["task", "start", "1001", "--left", "4", "--text", "开始联调"]);
+    expect(started.json.ok).toBe(true);
+    expect(started.json.meta.mode).toBe("write");
+    expect(started.json.data.dry_run).toBe(false);
+    expect(server.getState().tasks[1001].status).toBe("doing");
+
+    const commented = await runCli(["comment", "task", "1001", "--text", "补充联调日志"]);
+    expect(commented.json.ok).toBe(true);
+    expect(
+      server
+        .getState()
+        .actions.some((a) => a.objectID === 1001 && a.comment.includes("补充联调日志")),
+    ).toBe(true);
+
+    // 7. config.allow_write = false 一键阻断所有写操作，开启后恢复
+    await runCli(["config", "set", "allow_write", "false"]);
+    const blockedWrite = await runCli(["comment", "task", "1001", "--text", "应被拦截"], {
+      expectExit: 4,
+    });
+    expect(blockedWrite.json.error.code).toBe("POLICY_DENIED");
+    expect(blockedWrite.json.error.retryable).toBe(false);
+    await runCli(["config", "set", "allow_write", "true"]);
+
+    // 8. file upload（允许含 token 文件名，拦截 .env）-> file list -> file download（流式干净文件名）
+    const safeUpload = join(workDir, "oauth-token-bug.txt");
+    await writeFile(safeUpload, "bug repro steps\n");
+    const upRes = await runCli(["file", "upload", "task", "1001", "--attach", safeUpload]);
+    expect(upRes.json.ok).toBe(true);
+
+    const envFile = join(workDir, ".env");
+    await writeFile(envFile, "SECRET=123\n");
+    const blockedUp = await runCli(["file", "upload", "task", "1001", "--attach", envFile], {
+      expectExit: 4,
+    });
+    expect(blockedUp.json.error.code).toBe("POLICY_DENIED");
+
+    const fileList = await runCli(["file", "list", "task", "1001"]);
+    const uploadedFile = fileList.json.data.find((f: { title: string }) =>
+      f.title.includes("oauth-token-bug"),
+    );
+    expect(uploadedFile).toBeTruthy();
+
+    const dlDir = join(workDir, "downloads");
+    const dlRes = await runCli(["file", "download", String(uploadedFile.id), "--out", dlDir]);
+    expect(dlRes.json.ok).toBe(true);
+    expect(basename(dlRes.json.data.path)).not.toMatch(/^ztcli-[a-f0-9-]{36}-/);
+    expect(await readFile(dlRes.json.data.path, "utf8")).toBe("bug repro steps\n");
+
+    // 9. draft --out 无需 .gitignore 直接写入，skill export 正常导出
+    const draftPath = join(homeDir, "my-bug-draft.md");
+    const draftRes = await runCli([
+      "draft",
+      "bug",
+      "--product",
+      "8",
+      "--title",
+      "测试草稿",
+      "--out",
+      draftPath,
+    ]);
+    expect(draftRes.json.data.output_path).toBe(draftPath);
+    expect(await readFile(draftPath, "utf8")).toContain("测试草稿");
+
+    const skillDir = join(workDir, "exported-skill");
+    const skillRes = await runCli(["skill", "export", "--to", skillDir]);
+    expect(skillRes.json.data.files).toContain("SKILL.md");
+
+    // 10. auth logout 清理会话与凭据
+    const logoutRes = await runCli(["auth", "logout"]);
+    expect(logoutRes.json.data.session_cleared).toBe(true);
+    expect(logoutRes.json.data.credential_cleared).toBe(true);
+
+    const afterLogout = await runCli(["auth", "status"]);
+    expect(afterLogout.json.data.logged_in).toBe(false);
+  }, 30_000);
+
+  it("Keyring 不可用时自动降级到 0600 session.json，不存明文密码且后续查询正常", async () => {
+    await runCli(["config", "set", "base_url", server.baseUrl]);
+    const loginRes = await runCli(["auth", "login", "--account", "demo", "--password-stdin"], {
+      stdin: "example-only\n",
+      keyringFail: true,
+    });
+    expect(loginRes.json.data).toMatchObject({
+      session_store: "file",
+      credential_saved: false,
+      allow_auto_relogin: false,
+      auto_relogin_enabled: false,
+    });
+
+    const sessionPath = join(homeDir, ".config", "ztcli", "session.json");
+    expect(existsSync(sessionPath)).toBe(true);
+    const content = await readFile(sessionPath, "utf8");
+    expect(content).toContain("sid-e2e-001");
+    expect(content).not.toContain("example-only");
+    if (process.platform !== "win32") {
+      expect((await stat(sessionPath)).mode & 0o777).toBe(0o600);
+    }
+
+    const myRes = await runCli(["my", "tasks"], { keyringFail: true });
+    expect(myRes.json.ok).toBe(true);
+    await runCli(["config", "set", "default_account", "demo2"]);
+    await runCli(["config", "set", "default_account", "demo"]);
+    expect((await runCli(["auth", "status"])).json.data.allow_auto_relogin).toBe(false);
+  }, 15_000);
+
+  it.each(["跳过保存密码", "更新密码失败", "退出登录"])(
+    "%s 时旧密码无法删除，提示用户并禁用自动重新登录",
+    async (action) => {
+      const login = [
+        "auth",
+        "login",
+        "--url",
+        server.baseUrl,
+        "--account",
+        "demo",
+        "--password-stdin",
+      ];
+      await runCli(login, { stdin: "example-only\n" });
+      const logout = action === "退出登录";
+      if (action === "跳过保存密码") login.push("--no-save-password");
+      const result = await runCli(logout ? ["auth", "logout"] : login, {
+        credentialReadOnly: true,
+        stdin: "new-example-only\n",
+      });
+      expect(result.stderr).toContain("无法确认旧密码已清除");
+      expect(result.stderr).toContain("allow_auto_relogin");
+      if (logout) {
+        expect(result.json.data.credential_cleared).toBe(false);
+      } else {
+        expect(result.json.data).toMatchObject({
+          credential_saved: false,
+          allow_auto_relogin: false,
+        });
+      }
+      const status = await runCli(["auth", "status"]);
+      expect(status.json.data).toMatchObject({
+        logged_in: !logout,
+        credential_saved: true,
+        allow_auto_relogin: false,
         auto_relogin_enabled: false,
       });
-    } else {
-      const tmpfsRejected = await run("auth status", 4);
-      expect(tmpfsRejected.json.error.code).toBe("POLICY_DENIED");
-    }
-  } finally {
-    // 恢复默认 keyring 配置并重新登录，供后续用例使用
-    enforceCookie = false;
-    loginMode = "ok";
-    loginDelayMs = 0;
-    await writeFile(join(config, "config.json"), JSON.stringify({ default_account: "demo" }), {
-      mode: 0o600,
+      server.setEnforceSid("sid-after-expiry");
+      server.setNextLoginSid("sid-after-expiry");
+      const query = await runCli(["my", "tasks"], { expectExit: 3 });
+      expect(query.json.error.code).toBe(logout ? "AUTH_REQUIRED" : "SESSION_EXPIRED");
+    },
+    15_000,
+  );
+
+  it("配置或 --no-refresh 可禁止读写、草稿和创建回查自动重新登录", async () => {
+    let logins = 0;
+    let created = 0;
+    const site = createServer((req, res) => {
+      if (req.url === "/user-login.json" && req.method === "POST") {
+        logins++;
+        res.setHeader("Set-Cookie", "zentaosid=sid-auth-test; HttpOnly");
+        res.end(JSON.stringify({ status: "success", data: "{}" }));
+        return;
+      }
+      if (req.url?.startsWith("/task-create-11")) {
+        if (req.method === "POST") {
+          created++;
+          res.end(JSON.stringify({ result: "success", id: 42 }));
+        } else {
+          res.end('<form method="post"><input name="name"></form>');
+        }
+        return;
+      }
+      if (!created && req.url?.startsWith("/my-task-openedBy-")) {
+        res.end(JSON.stringify({ status: "success", data: JSON.stringify({ tasks: [] }) }));
+        return;
+      }
+      res.writeHead(302, { Location: "/user-login.html" });
+      res.end();
     });
-    await resetRuntimeState();
-    await run("auth login", 0, true);
-  }
-}, 30000);
+    await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
+    try {
+      const address = site.address();
+      if (!address || typeof address === "string") throw new Error("测试站点未启动");
+      await runCli(["config", "set", "base_url", `http://127.0.0.1:${address.port}`]);
+      await runCli(["config", "set", "allow_auto_relogin", "false"]);
+      const manual = await runCli(["auth", "login", "--account", "demo", "--password-stdin"], {
+        stdin: "example-only\n",
+      });
+      expect(manual.json.data.note).toContain("禁用自动重新登录");
+      for (const result of [manual, await runCli(["auth", "status"]), await runCli(["doctor"])]) {
+        expect(result.json.data).toMatchObject({
+          allow_auto_relogin: false,
+          credential_saved: true,
+          auto_relogin_enabled: false,
+        });
+      }
+      const edit = ["task", "edit", "1001", "--pri", "3"];
+      for (const args of [["my", "tasks"], edit]) {
+        const result = await runCli(args, { expectExit: 3 });
+        expect(result.json.error.code).toBe("SESSION_EXPIRED");
+      }
+      await runCli(["config", "set", "allow_auto_relogin", "true"]);
+      for (const args of [
+        ["auth", "check", "--no-refresh"],
+        ["--no-refresh", "my", "tasks"],
+        ["draft", "effort", "--id", "1001", "--check-story", "--no-refresh"],
+        [...edit, "--dry-run", "--no-refresh"],
+      ]) {
+        const result = await runCli(args, { expectExit: 3 });
+        expect(result.json.error.code).toBe("SESSION_EXPIRED");
+      }
+      const readback = await runCli(
+        ["task", "create", "--project", "11", "--title", "回查时会话过期", "--no-refresh"],
+        { expectExit: 8 },
+      );
+      expect(readback.json.error).toMatchObject({
+        code: "WRITE_RESULT_UNKNOWN",
+        details: { reason: "readback_failed" },
+      });
+      expect(created).toBe(1);
+      expect(logins).toBe(1);
+      const expired = await runCli(["auth", "check"], { expectExit: 3 });
+      expect(expired.json.meta.session_refreshed).toBe(true);
+      expect(logins).toBe(2);
+    } finally {
+      await new Promise<void>((done) => site.close(() => done()));
+    }
+  }, 30_000);
 
-it("多进程并发只读验活不死锁，且不遗留会话锁文件", async () => {
-  await resetRuntimeState();
-  await Promise.all([run("auth check"), run("auth check"), run("auth check")]);
-  expect(peak).toBeGreaterThanOrEqual(1);
-  expect(existsSync(join(config, "session.lock"))).toBe(false);
-  expect(existsSync(join(config, "run", "session.lock"))).toBe(false);
-}, 12000);
+  it("会话失效时通过系统凭据库自动重新登录，认证失败时清除保存的密码", async () => {
+    await runCli(["config", "set", "base_url", server.baseUrl]);
+    await runCli(["auth", "login", "--account", "demo", "--password-stdin"], {
+      stdin: "example-only\n",
+    });
 
-it("Git 推断、任务/缺陷联查需求、change.diff、子任务与整块不可信标签、受控下载", async () => {
-  await resetRuntimeState();
-  const { json, err } = await run("task view --full --images -o json");
-  expect(err).toContain("STORY_VERSION_DRIFT");
-  expect(json.meta.inferred_from_branch).toBe("feat/zt-1001-test");
-  expect(json.data.story_version_drift).toBe(true);
-  expect(json.data.story.spec).toContain('colspan="2"');
-  expect(json.data.images.map((i: { downloaded: boolean }) => i.downloaded)).toEqual([true, true]);
+    // 1. 服务端要求新 sid，自动重新登录成功
+    server.setEnforceSid("sid-e2e-002");
+    server.setNextLoginSid("sid-e2e-002");
+    const refreshed = await runCli(["my", "tasks"]);
+    expect(refreshed.json.ok).toBe(true);
+    expect(refreshed.json.meta.session_refreshed).toBe(true);
 
-  const tableOut = await run("task view --full --history-limit 0 -o table", 0, false, false);
-  expect(tableOut.out).toContain("STORY_VERSION_DRIFT");
-  expect(tableOut.out).toContain("编号 | 状态 | 标题");
+    // 2. 服务端失效且密码变更（登录被拒）-> 立即清除已保存密码防锁号
+    let rejectLogin = false;
+    const authServer = createServer((req, res) => {
+      if (req.url === "/user-login.json" && req.method === "POST") {
+        if (rejectLogin) {
+          res.end(JSON.stringify({ status: "fail", message: "账号或密码错误" }));
+          return;
+        }
+        res.setHeader("Set-Cookie", "zentaosid=sid-auth-1; HttpOnly");
+        res.end(JSON.stringify({ status: "success", data: "{}" }));
+        return;
+      }
+      res.writeHead(302, { Location: "/user-login.html" });
+      res.end();
+    });
+    await new Promise<void>((done) => authServer.listen(0, "127.0.0.1", done));
+    try {
+      const addr = authServer.address();
+      if (!addr || typeof addr === "string") throw new Error("authServer 未启动");
+      await runCli(["config", "set", "base_url", `http://127.0.0.1:${addr.port}`]);
+      await runCli(["auth", "login", "--account", "demo", "--password-stdin"], {
+        stdin: "example-only\n",
+      });
+      rejectLogin = true;
+      await rm(join(homeDir, ".config", "ztcli", "run", "relogin-cooldown.json"), { force: true });
+      const authFail = await runCli(["my", "tasks"], { expectExit: 3 });
+      expect(authFail.json.error.code).toBe("AUTH_REQUIRED");
+      expect(authFail.json.error.details.credential_cleared).toBe(true);
 
-  const richTaskMd = await run("task view 1010 -o md", 0, false, false);
-  expect(richTaskMd.out.match(/<untrusted_zentao_data\b/g)).toHaveLength(1);
-  expect(richTaskMd.out).toContain("&lt;/untrusted_zentao_data&gt;");
-  expect(richTaskMd.out).toContain("剩余工时 2h");
-  expect(richTaskMd.out).toContain("## 子任务");
-  expect(richTaskMd.out).toContain("1.5h 开发实现");
-  expect(richTaskMd.out).toContain("详细差异内容");
+      const status = await runCli(["auth", "status"]);
+      expect(status.json.data.credential_saved).toBe(false);
+      expect(status.json.data.logged_in).toBe(false);
+    } finally {
+      await new Promise<void>((done) => authServer.close(() => done()));
+    }
+  }, 20_000);
 
-  const storyMd = await run("story view 1002 -o md", 0, false, false);
-  expect(storyMd.out).not.toContain("剩余工时");
-  const bugMd = await run("bug view 1001 -o md", 0, false, false);
-  expect(bugMd.out).not.toContain("剩余工时");
-
-  const bugFull = await run("bug view 1001 --full -o json");
-  expect(bugFull.json.data.story.id).toBe(1002);
-  expect(bugFull.json.data.story_version_drift).toBe(true);
-
-  expect((await run("file list task 1001")).json.data[0].id).toBe(5);
-  expect((await run("file download 1001 --out local", 4)).json.error.code).toBe(
-    "GITIGNORE_MISSING",
-  );
-  expect((await run("file download 1001 --out .zt-cache")).json.data.mime).toBe("image/png");
-  await writeFile(join(home, ".ztcli.json"), JSON.stringify({ host: site }));
-  const badCfg = await run("task view", 2);
-  expect(badCfg.json.error.code).toBe("CONFIG_FORBIDDEN_KEY");
-  expect(badCfg.json.error.remediation).toContain(".ztcli.json");
-  await rm(join(home, ".ztcli.json"));
-}, 20000);
-
-it("长正文按格式落盘且复用 --image-dir，Markdown 溢出提示写入 stderr，raw-json 不泄漏敏感字段", async () => {
-  await resetRuntimeState();
-  const { json, out } = await run("story view 1003 --image-dir .zt-cache");
-  expect(json.meta.spilled).toBe(true);
-  expect(json.meta.spill_path).toMatch(/\.zt-cache[\\/].*spill\.json$/);
-  expect(Buffer.byteLength(out)).toBeLessThan(3072);
-  expect(json.data.title).toMatch(/^<untrusted_zentao_data .*<\/untrusted_zentao_data>$/);
-  expect(json.data.images[0]).toMatchObject({ anchor_id: "img-1", downloaded: true });
-  expect(json.data.images[0].local_path).toContain(".zt-cache");
-  const full = await readFile(json.meta.spill_path, "utf8");
-  expect(full).not.toContain("iVBOR");
-  expect(full).toContain("全文结束");
-  expect(json.meta.spill_lines).toBe(full.split("\n").length);
-  const md = await run("story view 1003 --image-dir .zt-cache -o md");
-  expect(md.json.meta.spill_path).toMatch(/\.zt-cache[\\/].*spill\.md$/);
-  expect(md.err).toContain(md.json.meta.spill_path);
-  const page = await readFile(md.json.meta.spill_path, "utf8");
-  expect(page).toContain("全文结束");
-  expect(page).toContain("## 图片清单");
-  expect(page).toContain('rowspan="2"');
-  expect(page).not.toContain("iVBOR");
-  const raw = (await run("bug view 1001 -o raw-json")).json.data.raw.bug;
-  expect(raw.title).toContain("&lt;/untrusted_zentao_data&gt;");
-  expect(raw.assigned_to).toBeTruthy();
-}, 15000);
-
-it("列表分页（含 my stories）、空列表、历史分页和仅 GET 的表单回退", async () => {
-  await resetRuntimeState();
-  const { json } = await run("my tasks --project 11 --fields id,status");
-  expect(json.data).toEqual([{ id: 1001, status: "wait" }]);
-  expect(json.meta.pagination.has_more).toBe(true);
-  const stories = await run("my stories --product 8 --fields id,status");
-  expect(stories.json.data).toEqual([{ id: 1002, status: "active" }]);
-  const badStoriesProject = await run("my stories --project 11", 2);
-  expect(badStoriesProject.json.error.message).toContain("--project");
-  const spilledTasks = await run("my tasks --limit 50");
-  expect(spilledTasks.json.meta.spilled).toBe(true);
-  expect(spilledTasks.json.data).toMatchObject({ entity: "task", count: 50 });
-  const textStatus = await run("auth status -o text", 0, false, false);
-  expect(textStatus.out.trim().startsWith("{")).toBe(false);
-  expect(textStatus.out).toContain(site);
-  const textProbe = await run("probe task start 1001 -o text", 0, false, false);
-  expect(textProbe.out.trim().startsWith("{")).toBe(false);
-  expect(textProbe.out).toContain("customField");
-  expect((await run("my bugs")).json.data).toEqual([]);
-  expect((await run("task history 1001 --limit 1")).json.data.history).toHaveLength(1);
-  expect((await run("probe task start 1001")).json.data.unknown_required).toEqual(["customField"]);
-  expect(routes).toContain("GET /task-start-1001.html?onlybody=yes");
-}, 15000);
-
-it("草稿与显式 Skill 导出均不联网，拦截未忽略草稿与非 TTY 打开网页", async () => {
-  const count = routes.length;
-  expect((await run("draft story --id 1001 --review")).json.data.web_url).toBe(
-    `${site}/story-review-1001.html`,
-  );
-  const effortDraft = (await run("draft effort --id 1001 --since 2020-01-01")).json.data;
-  expect(effortDraft.markdown).toContain("# 任务 #1001 工时草稿");
-  expect(effortDraft.markdown).toContain('origin="local-git"');
-  expect(effortDraft.markdown).toContain("初始提交");
-  expect((await run("draft effort --id 1001 --since -n", 2)).json.error.code).toBe(
-    "INVALID_ARGUMENT",
-  );
-  expect((await run("draft bug --product 10 --out unignored.md", 4)).json.error.code).toBe(
-    "GITIGNORE_MISSING",
-  );
-  expect(
-    (await run("draft bug --product 10 --out .zt-cache/bug.md")).json.data.output_path,
-  ).toContain(".zt-cache");
-  expect((await run("draft bug --product 10 --open", 4)).json.error.code).toBe("POLICY_DENIED");
-  await run("skill export --to skill");
-  expect(existsSync(join(home, "skill", "references", "read-workflow.md"))).toBe(true);
-  const dup = await run("skill export --to skill", 2);
-  expect(dup.json.error.code).toBe("SKILL_TARGET_EXISTS");
-  expect(dup.json.error.remediation).toContain("--force");
-  expect(routes.length).toBe(count);
-}, 12000);
-
-it("只读 503 最多退避重试两次，随后跨进程熔断", async () => {
-  await resetRuntimeState();
-  await run("task view 1008", 7);
-  expect((await run("task view 1008", 7)).json.error.code).toBe("CIRCUIT_OPEN");
-  expect(routes.filter((r) => r === "GET /task-view-1008.json")).toHaveLength(3);
-}, 15000);
-
-it("npm 跨平台 bin 入口可正常输出版本与帮助信息", () => {
-  const binEntry = resolve("apps/ztcli-read/bin/ztcli-read.mjs");
-  const ver = execFileSync(process.execPath, [binEntry, "--version"], {
-    cwd: home,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 10000,
-  }).trim();
-  expect(ver).toBe("1.0.0");
-  const help = execFileSync(process.execPath, [binEntry, "--help"], {
-    cwd: home,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 10000,
+  it("内置 Skill 清单读取与缺失优雅降级校验", async () => {
+    const manifest = await skillManifest();
+    expect(manifest.name).toBe("zentao-legacy-cli");
+    const missingBase = pathToFileURL(join(workDir, "nonexistent", "dist", "entry.mjs"));
+    const status = await inspectBundledSkill(missingBase);
+    expect(status.status).toBe("manifest_missing");
+    expect(status.available).toBe(false);
   });
-  expect(help).toContain("Usage: ztcli-read");
-  expect(help).toContain("skill");
+
+  it("仓库 .ztcli.json default_output 生效且写命令安全降级，auth login --url 失败不覆写原 base_url", async () => {
+    await runCli(["config", "set", "base_url", server.baseUrl]);
+    await runCli(["auth", "login", "--account", "demo", "--password-stdin"], {
+      stdin: "example-only\n",
+    });
+
+    // 1. auth login --url 失败时不覆写原 base_url
+    const failedLogin = await runCli(
+      [
+        "auth",
+        "login",
+        "--url",
+        "http://127.0.0.1:1/zentao",
+        "--account",
+        "demo",
+        "--password-stdin",
+      ],
+      { stdin: "example-only\n", expectExit: 7 },
+    );
+    expect(failedLogin.json.error.code).toBe("NETWORK_ERROR");
+    const shown = await runCli(["config", "show"]);
+    expect(shown.json.data.config.base_url).toBe(server.baseUrl);
+
+    // 2. .ztcli.json default_output 生效：读命令生效，CLI -o 覆盖，写命令对非写格式安全回退 json、显式传入报错
+    const repoCfgPath = join(homeDir, ".ztcli.json");
+    await writeFile(repoCfgPath, JSON.stringify({ default_output: "md" }));
+    try {
+      const mdView = await runCli(["task", "view", "1001"], { expectJson: false });
+      expect(mdView.stdout).toContain("# task #1001");
+
+      const jsonView = await runCli(["task", "view", "1001", "-o", "json"]);
+      expect(jsonView.json.ok).toBe(true);
+      expect(jsonView.json.data.id).toBe(1001);
+
+      const writeFallback = await runCli(["task", "start", "1001", "--left", "4", "--dry-run"]);
+      expect(writeFallback.json.ok).toBe(true);
+      expect(writeFallback.json.data.dry_run).toBe(true);
+
+      const writeBadFormat = await runCli(
+        ["task", "start", "1001", "--left", "4", "--dry-run", "-o", "md"],
+        { expectExit: 2 },
+      );
+      expect(writeBadFormat.json.error.code).toBe("INVALID_ARGUMENT");
+    } finally {
+      await rm(repoCfgPath, { force: true });
+    }
+  }, 20_000);
+});
+
+describe("只读检索与输出裁剪", () => {
+  beforeEach(async () => {
+    await runCli(
+      ["auth", "login", "--url", server.baseUrl, "--account", "demo", "--password-stdin"],
+      {
+        stdin: "example-only\n",
+      },
+    );
+    server.clearLogs();
+  });
+
+  it("多编号按输入顺序保留成功和错误，超长结果可从文件完整读取", async () => {
+    const args = ["task", "view", "1002", "99999", "1001", "--fields", "id,related"];
+    const result = await runCli(args, { expectExit: 5 });
+    expect(result.json).toMatchObject({
+      ok: false,
+      error: { code: "NOT_FOUND", retryable: false },
+      data: {
+        items: [
+          { id: 1002, data: { id: 1002, related: { stories: [{ id: 3001 }] } } },
+          { id: 1001, data: { id: 1001 } },
+        ],
+        errors: [{ id: 99999, code: "NOT_FOUND" }],
+        summary: { requested: 3, succeeded: 2, failed: 1 },
+      },
+    });
+    const spilled = await runCli([...args, "--max-stdout-bytes", "200"], { expectExit: 5 });
+    expect(spilled.json.meta.spilled).toBe(true);
+    expect(spilled.json.data.summary).toEqual(result.json.data.summary);
+    expect(JSON.parse(await readFile(String(spilled.json.meta.spill_path), "utf8"))).toEqual(
+      result.json.data,
+    );
+    expect(server.postLog).toHaveLength(0);
+  });
+
+  it("批量参数无效时不读取单据或尝试重新登录，报告具体子命令", async () => {
+    const list = Array.from({ length: 101 }, (_, i) => String(i + 1));
+    for (const args of [
+      ["task", "view", "1001", "0"],
+      ["task", "view", "1001", "1002", "--fields"],
+      ["task", "view", "1001", "1001"],
+      ["story", "view", "3001", "3002", "--fields", "id,unknown"],
+      ["bug", "view", ...list],
+      ["task", "edit", ...list, "--pri", "3"],
+      ["task", "edit", "1001", "0", "--pri", "3"],
+      ["task", "assign", "1001", "1002", "--id", "1001"],
+    ]) {
+      const invalid = await runCli(args, { expectExit: 2 });
+      expect(invalid.json.meta.command).toBe(`ztcli ${args[0]} ${args[1]}`);
+    }
+    expect(server.getLog).toHaveLength(0);
+    expect(server.postLog).toHaveLength(0);
+  }, 15000);
+
+  it("通过 HTTP 核对个人工时、用例、产品版本和版本转存摘要", async () => {
+    const missing = await runCli(["effort", "list"], { expectExit: 2 });
+    expect(missing.json.error.code).toBe("CAPABILITY_UNSUPPORTED");
+    server.setProfile("biz413");
+    const efforts = await runCli(["effort", "list", "--fields", "object_id,work,images"]);
+    expect(efforts.json.data).toMatchObject([
+      {
+        object_id: 1001,
+        work: expect.stringContaining("List<User>"),
+        images: [{ anchor_id: "img-1" }],
+      },
+    ]);
+    const cases = await runCli(["case", "list", "--product", "8", "--fields", "id"]);
+    expect(cases.json.data).toEqual([{ id: 41 }]);
+    const steps = await runCli(["case", "view", "41"]);
+    expect(steps.json.data).toMatchObject({
+      steps: [{ description: "提交订单" }],
+      images: [{ source_field: "case.steps.expect" }],
+    });
+    const builds = await runCli(["build", "list", "--product", "8"]);
+    expect(builds.json.data).toEqual([{ id: 12, name: "v1.2.0", product_id: 8 }]);
+    const build = await runCli(["build", "view", "12", "--max-stdout-bytes", "100"]);
+    expect(build.json.meta.spilled).toBe(true);
+    expect(build.json.data).toMatchObject({ id: 12, name: "v1.2.0", story_total: 1, bug_total: 0 });
+    expect(server.postLog).toHaveLength(0);
+  }, 15000);
+
+  it("会话过期立即停止批量请求，区分失败编号和未执行编号", async () => {
+    server.setEnforceSid("expired-for-test");
+    const result = await runCli(["task", "view", "1001", "1002", "1003", "--no-refresh"], {
+      expectExit: 3,
+    });
+    expect(result.json.data).toMatchObject({
+      summary: { requested: 3, succeeded: 0, failed: 1 },
+      errors: [{ id: 1001, code: "SESSION_EXPIRED" }],
+      skipped_ids: [1002, 1003],
+    });
+    expect(server.getLog).toHaveLength(1);
+    expect(server.postLog).toHaveLength(0);
+  });
+
+  it("多编号文本显示汇总，Markdown 的需求版本差异只提示一次", async () => {
+    server.mutateTask(1001, { storyVersion: 1 });
+    const read = await runCli(["task", "view", "1001", "1002", "--full", "-o", "md"], {
+      expectJson: false,
+    });
+    expect(read.stdout.match(/STORY_VERSION_DRIFT/g)).toHaveLength(1);
+    const preview = await runCli(
+      ["task", "edit", "1001", "1002", "--pri", "4", "--dry-run", "-o", "text"],
+      { expectJson: false },
+    );
+    expect(preview.stdout).toContain("共 2 项，成功 2 项，失败 0 项");
+    expect(server.postLog).toHaveLength(0);
+  });
+
+  it("批量编辑先校验全部编号，预览不提交，单项失败不重复写其他单据", async () => {
+    const edit = ["task", "edit", "1001"];
+    for (const id of ["0", "1001"]) {
+      await runCli([...edit, id, "--pri", "4"], { expectExit: 2 });
+    }
+    const preview = await runCli([...edit, "1002", "--pri", "4", "--dry-run"]);
+    expect(preview.json.data.items).toMatchObject([
+      { data: { dry_run: true } },
+      { data: { dry_run: true } },
+    ]);
+    expect(server.postLog).toHaveLength(0);
+    const result = await runCli([...edit, "99999", "1002", "--pri", "4"], { expectExit: 5 });
+    expect(result.json.data.summary).toEqual({ requested: 3, succeeded: 2, failed: 1 });
+    expect(server.postLog).toHaveLength(2);
+    expect(server.getState().tasks[1001].pri).toBe(4);
+    expect(server.getState().tasks[1002].pri).toBe(4);
+    server.setRouteResponseMode(/^\/task-edit-1002/, "http_302", {
+      redirectLocation: "/maintenance.html",
+      once: true,
+    });
+    const uncertain = await runCli([...edit, "99999", "1002", "--pri", "3"], { expectExit: 8 });
+    expect(uncertain.json.data).toMatchObject({
+      items: [{ id: 1001 }],
+      errors: [
+        { id: 99999, code: "NOT_FOUND" },
+        { id: 1002, code: "WRITE_RESULT_UNKNOWN" },
+      ],
+    });
+    expect(uncertain.json.error.retryable).toBe(false);
+    expect(server.postLog).toHaveLength(4);
+  }, 15000);
+
+  it("三类详情 --brief 省略正文、附件与历史，--fields 只输出指定属性", async () => {
+    for (const [kind, id, status] of [
+      ["task", 1002, "doing"],
+      ["bug", 2001, "active"],
+      ["story", 3001, "active"],
+    ] as const) {
+      const view = [kind, "view", String(id)];
+      const brief = await runCli([...view, "--brief"]);
+      expect(brief.json.data).toMatchObject({ id, title: expect.any(String), status });
+      for (const key of ["description", "steps", "spec", "verify", "history", "files", "raw"]) {
+        expect(brief.json.data).not.toHaveProperty(key);
+      }
+      const projected = await runCli([...view, "--fields", "id,status"]);
+      expect(projected.json.data).toEqual({ id, status });
+    }
+  }, 15_000);
+
+  it("关联需求版本区分未核对、一致和不一致，批量和完整文件保留判断结果", async () => {
+    const normal = await runCli(["task", "view", "1001"]);
+    expect(normal.json.data.story_version_drift).toBeNull();
+    expect(server.getLog.some(({ pathname }) => pathname.startsWith("/story-view"))).toBe(false);
+    server.mutateTask(1001, { storyVersion: 1 });
+    const drift = await runCli(["task", "view", "1001", "--fields", "story_version_drift"]);
+    expect(drift.json.data).toEqual({ story_version_drift: true });
+    const multi = await runCli([
+      "task",
+      "view",
+      "1001",
+      "1002",
+      "--full",
+      "--max-stdout-bytes",
+      "200",
+    ]);
+    expect(multi.json.meta.spilled).toBe(true);
+    const full = JSON.parse(await readFile(String(multi.json.meta.spill_path), "utf8"));
+    expect(full.items).toMatchObject([
+      { id: 1001, data: { story_version_drift: true } },
+      { id: 1002, data: { story_version_drift: false } },
+    ]);
+    const checked = await runCli(["draft", "effort", "--id", "1001", "--check-story"]);
+    expect(checked.json.data.story_check).toEqual({
+      story_id: 3001,
+      story_version: 1,
+      latest_version: 2,
+      story_version_drift: true,
+    });
+    expect(checked.json.data.markdown).toContain("请核对需求内容");
+    server.mutateTask(1001, { storyVersion: 0 });
+    const unknown = await runCli(["task", "view", "1001", "--full", "--max-stdout-bytes", "200"]);
+    expect(unknown.json.meta.spilled).toBe(true);
+    expect(unknown.json.data.story_version_drift).toBeNull();
+    expect(unknown.json.meta.warnings).not.toContainEqual(
+      expect.stringContaining("STORY_VERSION_DRIFT"),
+    );
+    expect(server.postLog).toHaveLength(0);
+  }, 15_000);
+
+  it("全局列表使用仓库默认容器，显式参数优先，列表不推断分支单号", async () => {
+    const repoPath = join(homeDir, ".ztcli.json");
+    await writeFile(repoPath, JSON.stringify({ default_project: 11, default_product: 8 }));
+    try {
+      for (const [kind, id] of [
+        ["task", 1001],
+        ["bug", 2001],
+        ["story", 3001],
+      ] as const) {
+        const rows = await runCli([kind, "list", "--keyword", "订单", "--fields", "id"]);
+        expect(rows.json.data).toEqual([{ id }]);
+        expect(rows.json.meta.inferred_from_branch).toBeNull();
+        expect(rows.json.meta.container).toEqual(
+          kind === "task" ? { project_id: 11, source: "repo" } : { product_id: 8, source: "repo" },
+        );
+      }
+      const override = await runCli(["task", "list", "--project", "99", "--fields", "id"]);
+      expect(override.json.data).toEqual([{ id: 9001 }]);
+      expect(override.json.meta.container).toEqual({ project_id: 99, source: "cli" });
+      await writeFile(repoPath, "{");
+      const invalid = await runCli(["task", "list", "-o", "json"], { expectExit: 4 });
+      expect(invalid.json.error.code).toBe("CONFIG_INVALID");
+      expect(server.postLog).toHaveLength(0);
+    } finally {
+      await rm(repoPath, { force: true });
+    }
+  }, 15_000);
+
+  it("全局检索支持已关闭单据与组合筛选，指派人和创建日都按原始字段判断", async () => {
+    const bugs = await runCli([
+      "bug",
+      "list",
+      "--product",
+      "8",
+      "--all",
+      "--status",
+      "closed",
+      "--assigned-to",
+      "demo",
+      "--since",
+      "2026-12-10",
+      "--until",
+      "2026-12-10",
+      "--fields",
+      "id,status",
+    ]);
+    expect(bugs.json.data).toEqual([{ id: 2004, status: "closed" }]);
+    const stories = await runCli([
+      "story",
+      "list",
+      "--product",
+      "8",
+      "--limit",
+      "1",
+      "--page",
+      "2",
+      "--fields",
+      "id",
+    ]);
+    expect(stories.json.data).toEqual([{ id: 3001 }]);
+    expect(server.postLog).toHaveLength(0);
+  }, 10_000);
+
+  it("项目与产品支持分页，模块去除根占位，分组版本保留所属产品", async () => {
+    const projects = await runCli(["project", "list", "--limit", "1", "--page", "2"]);
+    expect(projects.json.data).toEqual([{ id: 12, name: "核心交付迭代-2", status: "doing" }]);
+    expect(projects.json.meta.pagination).toMatchObject({ total: 3, returned: 1, has_more: true });
+    const products = await runCli(["product", "list", "--limit", "1"]);
+    expect(products.json.data).toEqual([{ id: 99, name: "越界产品", status: "normal" }]);
+    const modules = await runCli(["module", "list", "--product", "8"]);
+    expect(modules.json.data).toEqual([
+      { id: 2, name: "/订单模块" },
+      { id: 3, name: "/支付模块" },
+    ]);
+    const builds = await runCli(["build", "list", "--project", "11"]);
+    expect(builds.json.data).toEqual([
+      { id: 12, name: "v1.2.0", product_id: 8 },
+      { id: 13, name: "v1.3.0", product_id: 99 },
+    ]);
+    expect(server.postLog).toHaveLength(0);
+  }, 10_000);
+
+  it("成员按姓名或账号查找，原始格式和溢出文件均只含公开字段，无权时明确失败", async () => {
+    const list = ["user", "list", "--project", "11", "--keyword"];
+    const name = await runCli([...list, "演示", "-o", "raw-json"]);
+    expect(name.json.data).toEqual([{ account: "demo", realname: "演示用户" }]);
+    expect(name.stdout + name.stderr).not.toMatch(/@example\.invalid|mock-mobile/);
+    const byAccount = await runCli([...list, "QA", "--max-stdout-bytes", "100"]);
+    expect(byAccount.json.data).toMatchObject({ entity: "user", count: 1 });
+    const saved = await readFile(String(byAccount.json.meta.spill_path), "utf8");
+    expect(JSON.parse(saved)).toEqual([{ account: "qa1", realname: "测试工程师" }]);
+    const denied = await runCli(["user", "list", "--project", "99"], { expectExit: 4 });
+    expect(denied.json.error.code).toBe("FORBIDDEN");
+    expect(server.getLog.some(({ pathname }) => pathname.startsWith("/company-browse"))).toBe(
+      false,
+    );
+    expect(server.postLog).toHaveLength(0);
+  }, 10_000);
+
+  it("冲突参数、无效日期或未知字段返回参数错误", async () => {
+    for (const args of [
+      ["task", "list"],
+      ["task", "view", "1001", "--brief", "--fields", "id"],
+      ["task", "view", "1001", "--brief", "--images"],
+      ["task", "view", "1001", "--fields", "title", "--images"],
+      ["story", "view", "3001", "--fields", "id,unknown_field"],
+      ["task", "list", "--project", "11", "--all", "--page", "2"],
+      ["task", "list", "--project", "11", "--max-items", "5"],
+      ["bug", "list", "--product", "8", "--since", "2026-02-29"],
+      ["story", "list", "--product", "8", "--since", "2026-12-11", "--until", "2026-12-10"],
+    ]) {
+      const invalid = await runCli(args, { expectExit: 2 });
+      expect(invalid.json.error.code).toBe("INVALID_ARGUMENT");
+    }
+    expect(server.postLog).toHaveLength(0);
+  }, 15_000);
+
+  it("超大任务列表返回实体和数量，溢出文件保留完整投影", async () => {
+    const title = "联调".repeat(3000);
+    server.mutateTask(9001, { name: title });
+    const result = await runCli(["task", "list", "--project", "99", "--fields", "id,title"]);
+    expect(result.json.meta.spilled).toBe(true);
+    expect(result.json.data).toMatchObject({ entity: "task", count: 1 });
+    expect(Buffer.byteLength(result.stdout)).toBeLessThan(3072);
+    const saved = await readFile(String(result.json.meta.spill_path), "utf8");
+    expect(JSON.parse(saved)).toEqual([{ id: 9001, title }]);
+  });
 });

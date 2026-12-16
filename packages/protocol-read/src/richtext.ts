@@ -1,46 +1,29 @@
 import { createHash, randomUUID } from "node:crypto";
-import { extname } from "node:path";
+import { once } from "node:events";
+import { constants, createWriteStream } from "node:fs";
+import { copyFile, link, unlink } from "node:fs/promises";
+import { extname, join } from "node:path";
 import { CliError } from "@ztcli/domain";
-import { sanitize } from "@ztcli/security";
+import {
+  cleanFileName,
+  getBaseUrlOrigin,
+  normalizeBaseUrl,
+  sanitize,
+  stripBasePath,
+  tryImageInfo,
+} from "@ztcli/security";
 import { load } from "cheerio";
 import TurndownService from "turndown";
 import { saveCacheFile } from "./cache.js";
 
-const singleLimit = 10 * 1024 * 1024;
-const imageDownloadConcurrency = 3;
-// 惰性单例：不在模块顶层实例化 TurndownService，确保不调用 richText() 的写包可完整 tree-shake 掉 turndown。
-let turndownInstance: TurndownService | undefined;
-function getTurndown(): TurndownService {
-  if (!turndownInstance) {
-    turndownInstance = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
-  }
-  return turndownInstance;
-}
+const IMAGE_DOWNLOAD_CONCURRENCY = 3;
 
-const blockedExtensions = new Set([
-  ".exe",
-  ".bat",
-  ".cmd",
-  ".ps1",
-  ".sh",
-  ".html",
-  ".htm",
-  ".svg",
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".vbs",
-  ".lnk",
-  ".dll",
-  ".msi",
-  ".com",
-  ".scr",
-  ".pif",
-  ".hta",
-  ".xhtml",
-]);
-
-const safeExtensionMime: Record<string, string> = {
+const COMMON_MIMES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
   ".pdf": "application/pdf",
   ".txt": "text/plain",
   ".log": "text/plain",
@@ -48,6 +31,9 @@ const safeExtensionMime: Record<string, string> = {
   ".json": "application/json",
   ".csv": "text/csv",
   ".xml": "application/xml",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".svg": "image/svg+xml",
   ".yaml": "application/yaml",
   ".yml": "application/yaml",
   ".zip": "application/zip",
@@ -61,6 +47,15 @@ const safeExtensionMime: Record<string, string> = {
   ".ppt": "application/vnd.ms-powerpoint",
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
+
+// 惰性单例：避免未调用 richText() 的路径在模块加载阶段初始化 TurndownService。
+let turndownInstance: TurndownService | undefined;
+function getTurndown(): TurndownService {
+  if (!turndownInstance) {
+    turndownInstance = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
+  }
+  return turndownInstance;
+}
 
 export type ImageEntry = {
   index: number;
@@ -79,17 +74,6 @@ export type ImageEntry = {
   blocked_reason: string | null;
 };
 
-function cleanFileName(raw: string): string {
-  let name = sanitize(raw.normalize("NFKC")).replaceAll("\\", "/").split("/").pop()?.trim() ?? "";
-  name = Array.from(name)
-    .filter((c) => c.charCodeAt(0) >= 32)
-    .join("")
-    .replace(/[<>:"|?*]/g, "_")
-    .replace(/^\.+|[. ]+$/g, "");
-  if (/^(con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name)) name = `_${name}`;
-  return Array.from(name).slice(0, 48).join("") || "attachment";
-}
-
 export function attachmentName(disposition: string): string {
   const utf = /\bfilename\*\s*=\s*UTF-8'[^']*'([^;]+)/i.exec(disposition);
   let name = "";
@@ -102,7 +86,6 @@ export function attachmentName(disposition: string): string {
   } else {
     const match = /\bfilename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disposition);
     name = match?.[1] ?? match?.[2] ?? "attachment";
-    // Headers 按字节映射到 Latin-1；先还原原始字节，才能兼容旧版 Windows 编码。
     if (Array.from(name).every((c) => c.charCodeAt(0) <= 255)) {
       const raw = Buffer.from(name, "latin1");
       name = raw.toString("utf8");
@@ -112,120 +95,24 @@ export function attachmentName(disposition: string): string {
   return cleanFileName(name);
 }
 
-function tryImageInfo(b: Buffer): { mime: string; width: number; height: number } | null {
-  if (
-    b.length >= 24 &&
-    b.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) &&
-    b.toString("latin1", 12, 16) === "IHDR"
-  )
-    return { mime: "image/png", width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
-  if (b.length >= 10 && ["GIF87a", "GIF89a"].includes(b.toString("latin1", 0, 6)))
-    return { mime: "image/gif", width: b.readUInt16LE(6), height: b.readUInt16LE(8) };
-  if (
-    b.length >= 30 &&
-    b.toString("latin1", 0, 4) === "RIFF" &&
-    b.toString("latin1", 8, 12) === "WEBP"
-  ) {
-    switch (b.toString("latin1", 12, 16)) {
-      case "VP8X":
-        return {
-          mime: "image/webp",
-          width: b.readUIntLE(24, 3) + 1,
-          height: b.readUIntLE(27, 3) + 1,
-        };
-      case "VP8L":
-        return {
-          mime: "image/webp",
-          width: (b.readUInt32LE(21) & 16383) + 1,
-          height: ((b.readUInt32LE(21) >>> 14) & 16383) + 1,
-        };
-      case "VP8 ":
-        return {
-          mime: "image/webp",
-          width: b.readUInt16LE(26) & 16383,
-          height: b.readUInt16LE(28) & 16383,
-        };
-    }
-  }
-  if (b[0] === 255 && b[1] === 216) {
-    // JPEG 尺寸在 SOF 段内，APP/EXIF 段长度并不固定。
-    for (let p = 2; p + 9 <= b.length && b[p] === 255; ) {
-      const marker = b[p + 1];
-      if (marker === 255) {
-        p++;
-        continue;
-      }
-      const len = b.readUInt16BE(p + 2);
-      if (len < 2 || p + 2 + len > b.length || marker === 218 || marker === 217) break;
-      if (len >= 7 && marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker))
-        return { mime: "image/jpeg", height: b.readUInt16BE(p + 5), width: b.readUInt16BE(p + 7) };
-      p += 2 + len;
-    }
-  }
-  return null;
-}
-
-function imageInfo(b: Buffer): { mime: string; width: number; height: number } {
-  const info = tryImageInfo(b);
-  if (!info) throw new CliError("POLICY_DENIED", "仅接收带有效图片头的 PNG、JPEG、WebP 或 GIF");
-  return info;
-}
-
-function assertSafeAttachmentBytes(buf: Buffer) {
-  // 按魔数硬拦截可执行文件、脚本与 HTML/SVG 载荷，不信任文件后缀声明。
-  if (buf.length >= 2 && buf[0] === 0x4d && buf[1] === 0x5a)
-    throw new CliError("POLICY_DENIED", "禁止下载 Windows PE 可执行文件");
-  if (buf.length >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46)
-    throw new CliError("POLICY_DENIED", "禁止下载 ELF 可执行文件");
-  if (buf.length >= 4) {
-    const magic = buf.readUInt32BE(0);
-    if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe].includes(magic))
-      throw new CliError("POLICY_DENIED", "禁止下载二进制可执行文件");
-  }
-  if (buf.length >= 2 && buf[0] === 0x23 && buf[1] === 0x21)
-    throw new CliError("POLICY_DENIED", "禁止下载含脚本引导头的文件");
-  const head = buf
-    .subarray(0, 512)
-    .toString("utf8")
-    .replace(/^\uFEFF/, "")
-    .trimStart();
-  if (
-    /^(?:<!doctype\s+html\b|<html\b|<svg\b|<script\b|<iframe\b|<\?xml[\s\S]{0,200}<svg\b)/i.test(
-      head,
-    )
-  )
-    throw new CliError("POLICY_DENIED", "禁止下载 HTML、SVG 或内嵌脚本文件");
-}
-
-function detectSafeMime(buf: Buffer, ext: string): string {
-  const img = tryImageInfo(buf);
-  if (img) return img.mime;
-  if (buf.length >= 5 && buf.subarray(0, 5).toString("latin1") === "%PDF-")
-    return "application/pdf";
-  if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) {
-    if ([".docx", ".xlsx", ".pptx"].includes(ext)) return safeExtensionMime[ext];
-    return "application/zip";
-  }
-  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) return "application/gzip";
-  return safeExtensionMime[ext] ?? "application/octet-stream";
-}
-
 export async function saveAttachment(dir: string, bytes: Buffer, headers: Headers) {
-  if (bytes.length > singleLimit) throw new CliError("POLICY_DENIED", "单个文件超过 10 MB");
-  const info = imageInfo(bytes);
-  const declared = headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-  if (
-    !info.width ||
-    !info.height ||
-    (declared && declared !== "application/octet-stream" && declared !== info.mime)
-  )
-    throw new CliError("POLICY_DENIED", "图片尺寸或声明类型不符");
-  // 磁盘扩展名只由文件头决定，禁止保留服务端给出的可执行后缀。
-  const base = attachmentName(headers.get("content-disposition") ?? "").replace(/\.[^.]+$/, "");
-  const filename = `${base}.${info.mime === "image/jpeg" ? "jpg" : info.mime.slice(6)}`;
+  if (bytes.length === 0) {
+    throw new CliError("EMPTY_INPUT", "图片内容为空");
+  }
+  const info = tryImageInfo(bytes);
+  const cleanHeaderName = attachmentName(headers.get("content-disposition") ?? "");
+  const base = cleanHeaderName.replace(/\.[^.]+$/, "") || "image";
+  const extFromHeader = extname(cleanHeaderName).toLowerCase();
+  const ext = info
+    ? `.${info.mime === "image/jpeg" ? "jpg" : info.mime.slice(6)}`
+    : extFromHeader || ".bin";
+  const filename = `${base}${ext}`;
   const local_path = await saveCacheFile(dir, filename, bytes);
+  const declared = headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || null;
   return {
-    ...info,
+    mime: info?.mime ?? declared,
+    width: info?.width ?? null,
+    height: info?.height ?? null,
     filename,
     local_path,
     bytes: bytes.length,
@@ -233,29 +120,114 @@ export async function saveAttachment(dir: string, bytes: Buffer, headers: Header
   };
 }
 
-// 受控文档/图片通用附件落盘：放行安全办公文档、日志、压缩包与图片，硬拒脚本与可执行载荷。
-export async function saveFileAttachment(
-  bytes: Uint8Array,
-  rawName: string,
+export async function saveStreamAttachment(
+  body: ReadableStream<Uint8Array> | null,
+  fileName: string,
   outDir: string,
 ): Promise<{ path: string; name: string; bytes: number; sha256: string; mime: string }> {
-  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-  if (buf.length === 0 || buf.length > singleLimit)
-    throw new CliError("POLICY_DENIED", "单个附件须为非空且不超过 10 MB");
-  const name = /\bfilename\*?\s*=/i.test(rawName)
-    ? attachmentName(rawName)
-    : cleanFileName(rawName);
+  if (!body) {
+    throw new CliError("EMPTY_INPUT", "附件响应为空");
+  }
+  const name = cleanFileName(fileName);
   const ext = extname(name).toLowerCase();
-  if (blockedExtensions.has(ext))
-    throw new CliError("POLICY_DENIED", "禁止下载可执行或脚本类扩展名附件");
-  assertSafeAttachmentBytes(buf);
-  const mime = detectSafeMime(buf, ext);
-  const path = await saveCacheFile(outDir, name, buf);
+  const stem = ext ? name.slice(0, name.length - ext.length) : name;
+  let target = join(outDir, name);
+  const tmp = join(outDir, `.${randomUUID()}.tmp`);
+  const ws = createWriteStream(tmp, { flags: "wx", mode: 0o600 });
+  let writeError: Error | null = null;
+  let rejectWriteError: ((err: Error) => void) | null = null;
+  const writeErrorPromise = new Promise<never>((_resolve, reject) => {
+    rejectWriteError = reject;
+  });
+  writeErrorPromise.catch(() => {});
+  ws.on("error", (err) => {
+    if (!writeError) {
+      writeError = err;
+      rejectWriteError?.(err);
+    }
+  });
+  let closed = false;
+  const closePromise = new Promise<void>((resolve) => {
+    ws.once("close", () => {
+      closed = true;
+      resolve();
+    });
+  });
+
+  const hash = createHash("sha256");
+  const headChunks: Buffer[] = [];
+  let headLen = 0;
+  let totalBytes = 0;
+  const reader = body.getReader();
+
+  try {
+    for (;;) {
+      if (writeError) throw writeError;
+      const { value: rawChunk, done } = await Promise.race([reader.read(), writeErrorPromise]);
+      if (done) break;
+      if (writeError) throw writeError;
+      if (!rawChunk || rawChunk.byteLength === 0) continue;
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      totalBytes += chunk.byteLength;
+      hash.update(chunk);
+      if (headLen < 64) {
+        const need = Math.min(chunk.byteLength, 64 - headLen);
+        headChunks.push(chunk.subarray(0, need));
+        headLen += need;
+      }
+      if (!ws.write(chunk)) {
+        await Promise.race([once(ws, "drain"), writeErrorPromise]);
+      }
+    }
+    if (writeError) throw writeError;
+    ws.end();
+    await Promise.race([once(ws, "finish"), writeErrorPromise]);
+    await closePromise;
+    if (totalBytes === 0) throw new CliError("EMPTY_INPUT", "附件内容为空");
+    // 并发下载时，先查文件名再重命名可能覆盖刚写好的文件。
+    let copy = false;
+    for (let suffix = 2; ; ) {
+      try {
+        if (copy) await copyFile(tmp, target, constants.COPYFILE_EXCL);
+        else await link(tmp, target);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") {
+          target = join(outDir, `${stem}-${suffix++}${ext}`);
+        } else if (!copy && (code === "ENOTSUP" || code === "ENOSYS" || code === "EPERM")) {
+          // 部分共享目录和移动磁盘不支持硬链接。
+          copy = true;
+        } else {
+          throw error;
+        }
+      }
+    }
+    await unlink(tmp);
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+    await body.cancel().catch(() => {});
+    if (!closed) {
+      ws.destroy();
+      await closePromise;
+    }
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+
+  const head = Buffer.concat(headChunks, headLen);
+  const img = tryImageInfo(head);
+  const mime = img?.mime ?? COMMON_MIMES[ext] ?? "application/octet-stream";
   return {
-    path,
+    path: target,
     name,
-    bytes: buf.length,
-    sha256: createHash("sha256").update(buf).digest("hex"),
+    bytes: totalBytes,
+    sha256: hash.digest("hex"),
     mime,
   };
 }
@@ -267,13 +239,14 @@ export async function richText(
     site: string;
     dir: string | (() => Promise<string>);
     images: ImageEntry[];
+    plain?: boolean;
     warnings?: string[] | undefined;
-    download?:
-      | ((path: string, maxBytes: number) => Promise<{ bytes: Buffer; headers: Headers }>)
-      | undefined;
+    download?: ((path: string) => Promise<{ bytes: Buffer; headers: Headers }>) | undefined;
   },
 ): Promise<string> {
   const { site, images, warnings, download } = options;
+  const siteBase = `${normalizeBaseUrl(site)}/`;
+  const siteOrigin = getBaseUrlOrigin(site);
   let resolvedDir: string | undefined;
   const getDir = async () => {
     if (resolvedDir === undefined) {
@@ -282,40 +255,30 @@ export async function richText(
     return resolvedDir;
   };
 
-  const $ = load(html, {}, false);
+  const $ = load(options.plain ? "" : html, {}, false);
+  if (options.plain) $.root().text(html);
   $("script,style,iframe,object,embed,svg,math,template,link,meta,base,form,noscript").remove();
 
   // 兼容禅道旧版 JSON 正文中的 {1234.png} 图片占位符（排除代码块内部文本）。
   const placeholderPattern = /\{([1-9]\d{0,9})\.(png|jpe?g|gif|webp)\}/gi;
-  $("*")
-    .contents()
-    .each((_, node) => {
-      if (node.type !== "text") return;
-      if ($(node).closest("code,pre").length > 0) return;
-      const text = node.data;
-      if (!placeholderPattern.test(text)) return;
-      placeholderPattern.lastIndex = 0;
-      const replaced = text.replace(
+  for (const node of [...$.root().contents(), ...$("*").contents()]) {
+    if (node.type !== "text" || !placeholderPattern.test(node.data)) continue;
+    placeholderPattern.lastIndex = 0;
+    if ($(node).closest("code,pre").length) continue;
+    // node.data 已解码，replaceWith 会重新解析 HTML，只把占位符转换成标签。
+    const replaced = node.data
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replace(
         placeholderPattern,
         (_m, id: string, ext: string) => `<img src="/file-read-${id}.${ext.toLowerCase()}">`,
       );
-      $(node).replaceWith(replaced);
-    });
-  for (const node of $.root().contents().toArray()) {
-    if (node.type !== "text") continue;
-    const text = node.data;
-    if (!placeholderPattern.test(text)) continue;
-    placeholderPattern.lastIndex = 0;
-    const replaced = text.replace(
-      placeholderPattern,
-      (_m, id: string, ext: string) => `<img src="/file-read-${id}.${ext.toLowerCase()}">`,
-    );
     $(node).replaceWith(replaced);
   }
 
   let heading = "";
   let fallbackHeading = "";
-  let remaining = 3 * singleLimit - images.reduce((sum, img) => sum + (img.bytes ?? 0), 0);
   type RemoteImageTask = {
     entry: ImageEntry;
     path: string;
@@ -343,7 +306,6 @@ export async function richText(
     const tokenMatch = /^\{([1-9]\d{0,9})\.(png|jpe?g|gif|webp)\}$/i.exec(src);
     if (tokenMatch) src = `/file-read-${tokenMatch[1]}.${tokenMatch[2].toLowerCase()}`;
 
-    if (images.length >= 20) throw new CliError("POLICY_DENIED", "单次最多处理 20 张图片");
     const index = images.length + 1;
     const inline = /^data:/i.test(src);
     const entry: ImageEntry = {
@@ -362,64 +324,73 @@ export async function richText(
       downloaded: false,
       blocked_reason: null,
     };
+
     if (inline) {
-      const limit = Math.max(0, Math.min(remaining, singleLimit));
-      if (limit <= 0) throw new CliError("POLICY_DENIED", "图片超过累计大小限制");
-      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,/i.exec(src);
-      if (!match) throw new CliError("POLICY_DENIED", "不允许该内联图片格式");
+      const match = /^data:(image\/[\w.+-]+);base64,/i.exec(src);
+      if (!match) {
+        entry.blocked_reason = "unsupported_inline_format";
+        warnings?.push(`IMAGE_SKIPPED: ${entry.anchor_id} (unsupported_inline_format)`);
+        images.push(entry);
+        el.replaceWith(`[已跳过内联图片 #${index} -> ${entry.anchor_id}]`);
+        continue;
+      }
       const payload = src.slice(match[0].length).replace(/\s/g, "");
-      if (payload.length > 4 * Math.ceil(limit / 3) || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload))
-        throw new CliError("POLICY_DENIED", "内联图片编码无效或超出限制");
-      const bytes = Buffer.from(payload, "base64");
-      if (bytes.toString("base64").replace(/=+$/, "") !== payload.replace(/=+$/, ""))
-        throw new CliError("PROTOCOL_PARSE_ERROR", "图片 Base64 解码失败");
-      if (bytes.length > limit) throw new CliError("POLICY_DENIED", "图片超过单张或累计大小限制");
-      remaining -= bytes.length;
-      const {
-        mime,
-        width,
-        height,
-        bytes: savedBytes,
-        sha256,
-        local_path,
-      } = await saveAttachment(await getDir(), bytes, new Headers({ "content-type": match[1] }));
-      Object.assign(entry, {
-        mime,
-        width,
-        height,
-        bytes: savedBytes,
-        sha256,
-        local_path,
-        downloaded: true,
-      });
-      images.push(entry);
-      el.replaceWith(`[原型图 #${index} -> ${entry.anchor_id}]`);
+      try {
+        const bytes = Buffer.from(payload, "base64");
+        const {
+          mime,
+          width,
+          height,
+          bytes: savedBytes,
+          sha256,
+          local_path,
+        } = await saveAttachment(await getDir(), bytes, new Headers({ "content-type": match[1] }));
+        Object.assign(entry, {
+          mime,
+          width,
+          height,
+          bytes: savedBytes,
+          sha256,
+          local_path,
+          downloaded: true,
+        });
+        images.push(entry);
+        el.replaceWith(`[原型图 #${index} -> ${entry.anchor_id}]`);
+      } catch {
+        entry.blocked_reason = "invalid_inline_image";
+        warnings?.push(`IMAGE_SKIPPED: ${entry.anchor_id} (invalid_inline_image)`);
+        images.push(entry);
+        el.replaceWith(`[已跳过无效内联图片 #${index} -> ${entry.anchor_id}]`);
+      }
       continue;
     }
+
     let blockedReason: string | null = null;
     let normalizedPath: string | null = null;
-    if (!URL.canParse(src, site)) {
+    if (!URL.canParse(src, siteBase)) {
       blockedReason = "invalid_url";
     } else {
-      const url = new URL(src, site);
-      if (url.origin !== new URL(site).origin || url.username || url.password) {
+      const url = new URL(src, siteBase);
+      // 严禁把 zentaosid Cookie 发送给第三方外域。
+      if (url.origin !== siteOrigin || url.username || url.password) {
         blockedReason = "cross_origin";
-      } else if (
-        !/^\/file-read-[1-9]\d{0,9}\.(?:html|png|jpe?g|gif|webp)$/i.test(url.pathname) ||
-        url.search ||
-        url.hash
-      ) {
-        blockedReason = "non_whitelisted_path";
       } else {
-        normalizedPath = url.pathname;
+        const relPath = stripBasePath(url.pathname, site);
+        if (
+          /^\/file-read-[1-9]\d{0,9}\.[a-z0-9]{1,8}$/i.test(relPath) ||
+          (/^\/data\/upload\/[^\s]+$/i.test(relPath) && !relPath.includes(".."))
+        ) {
+          normalizedPath = relPath + url.search;
+        } else {
+          blockedReason = "non_whitelisted_path";
+        }
       }
     }
-    // 对外链或非白名单图片禁止下载，但不中断正文解析，改为落表告警与占位替换。
     if (blockedReason) {
       entry.blocked_reason = blockedReason;
       warnings?.push(`IMAGE_BLOCKED: ${entry.anchor_id} (${blockedReason})`);
       images.push(entry);
-      el.replaceWith(`[已拦截外部/非白名单图片 #${index} -> ${entry.anchor_id}]`);
+      el.replaceWith(`[已跳过外部/非附件图片 #${index} -> ${entry.anchor_id}]`);
       continue;
     }
     images.push(entry);
@@ -429,53 +400,14 @@ export async function richText(
     }
   }
 
-  // 有界并发下载远端图片（concurrency = 3），按单图上限预扣总字节预算并在完成后返还差额，杜绝并发超限。
+  // 同源图片限并发下载，单张失败时记录警告并继续处理其余图片。
   if (download && remoteTasks.length > 0) {
-    let availableBudget = Math.max(0, remaining);
-    let inFlight = 0;
-    let nextIndex = 0;
-    let firstError: unknown = null;
-    let budgetWaiters: (() => void)[] = [];
-
-    const notifyBudget = () => {
-      const waiters = budgetWaiters;
-      budgetWaiters = [];
-      for (const wake of waiters) wake();
-    };
-    const waitForBudget = () =>
-      new Promise<void>((resolve) => {
-        budgetWaiters.push(resolve);
-      });
-
-    const reserveSlot = async (): Promise<{ task: RemoteImageTask; reserved: number } | null> => {
-      for (;;) {
-        if (firstError !== null || nextIndex >= remoteTasks.length) return null;
-        if (availableBudget >= singleLimit || inFlight === 0) {
-          const task = remoteTasks[nextIndex++];
-          const reserved = Math.min(availableBudget, singleLimit);
-          if (reserved <= 0) {
-            throw new CliError("POLICY_DENIED", "图片超过累计大小限制");
-          }
-          availableBudget -= reserved;
-          inFlight++;
-          return { task, reserved };
-        }
-        await waitForBudget();
-      }
-    };
-
+    let cursor = 0;
     const worker = async () => {
-      for (;;) {
-        const claimed = await reserveSlot();
-        if (!claimed) return;
-        const { task, reserved } = claimed;
-        let consumed = 0;
+      while (cursor < remoteTasks.length) {
+        const task = remoteTasks[cursor++];
         try {
-          const file = await download(task.path, reserved);
-          if (file.bytes.length > reserved) {
-            throw new CliError("POLICY_DENIED", "图片超过单张或累计大小限制");
-          }
-          consumed = file.bytes.length;
+          const file = await download(task.path);
           const { mime, width, height, bytes, sha256, local_path } = await saveAttachment(
             await getDir(),
             file.bytes,
@@ -491,28 +423,19 @@ export async function richText(
             downloaded: true,
           });
         } catch (error) {
-          if (firstError === null) firstError = error;
-          return;
-        } finally {
-          // 无论成功或失败均回收未实际使用的预扣额度，唤醒等待中的并发槽位。
-          availableBudget += Math.max(0, reserved - consumed);
-          inFlight--;
-          notifyBudget();
+          const reason = error instanceof CliError ? error.code : "download_failed";
+          task.entry.blocked_reason = reason;
+          warnings?.push(`IMAGE_SKIPPED: ${task.entry.anchor_id} (${reason})`);
         }
       }
     };
-
-    const workerCount = Math.min(imageDownloadConcurrency, remoteTasks.length);
-    const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
-    for (const result of results) {
-      if (result.status === "rejected" && firstError === null) {
-        firstError = result.reason;
-      }
-    }
-    if (firstError !== null) throw firstError;
+    const count = Math.min(IMAGE_DOWNLOAD_CONCURRENCY, remoteTasks.length);
+    await Promise.all(Array.from({ length: count }, () => worker()));
   }
 
-  // 仅保留明确允许的属性，所有链接都重新解析协议。
+  if (options.plain) return sanitize($.root().text());
+
+  // 仅保留表格跨度与安全的 http/https 链接（剥离 zentaosid 参数与内嵌凭据）。
   $("*").each((_, node) => {
     if (!("attribs" in node)) return;
     const el = $(node);
@@ -521,16 +444,17 @@ export async function richText(
         (node.name === "td" || node.name === "th") &&
         ["colspan", "rowspan"].includes(attr) &&
         /^[1-9]\d{0,3}$/.test(value)
-      )
+      ) {
         continue;
-      if (node.name === "a" && attr === "href" && URL.canParse(value, site)) {
-        const url = new URL(value, site);
+      }
+      if (node.name === "a" && attr === "href" && URL.canParse(value, siteBase)) {
+        const url = new URL(value, siteBase);
         if (
-          url.protocol === "https:" &&
+          (url.protocol === "https:" || url.protocol === "http:") &&
           !url.username &&
-          !url.password &&
-          !url.searchParams.has("zentaosid")
+          !url.password
         ) {
+          url.searchParams.delete("zentaosid");
           el.attr("href", url.href);
           continue;
         }
@@ -538,6 +462,7 @@ export async function richText(
       el.removeAttr(attr);
     }
   });
+
   const tables: string[] = [];
   const marker = randomUUID();
   for (const table of $("table").toArray()) {
@@ -586,15 +511,14 @@ export async function richText(
     }
     el.replaceWith(`<p>${marker}${tables.length}</p>`);
   }
+
   let text = getTurndown()
     .turndown($.html())
     .replaceAll("<", "&lt;")
     .replaceAll("\\[原型图 #", "[原型图 #")
-    .replaceAll("\\[已拦截外部/非白名单图片 #", "[已拦截外部/非白名单图片 #")
+    .replaceAll("\\[已跳过", "[已跳过")
     .replace(/( -> img-\d+)\\\]/g, "$1]");
   text = text.replace(new RegExp(`${marker}(\\d+)`, "g"), (_, n) => tables[Number(n) - 1]);
-  if (/data:image\/[^,]*;base64,/i.test(text))
-    throw new CliError("POLICY_DENIED", "检测到无法解析的内联图片");
   return sanitize(text);
 }
 
@@ -605,7 +529,7 @@ export function imageTable(images: ImageEntry[]): string {
     const dim = i.width && i.height ? `${i.width}x${i.height}` : "未知";
     const size = i.bytes === null ? "未知" : `${i.bytes}B`;
     const context = [i.nearby_heading, i.alt].filter(Boolean).join(" / ") || "无";
-    const location = i.local_path ?? (i.blocked_reason ? `已拦截(${i.blocked_reason})` : "未下载");
+    const location = i.local_path ?? (i.blocked_reason ? `已跳过(${i.blocked_reason})` : "未下载");
     return (
       `| ${cell(i.anchor_id)} | ${cell(i.source_field)} | ${cell(i.mime ?? "未知")} ` +
       `| ${cell(`${dim} / ${size}`)} | ${cell(context)} | ${cell(location)} |`

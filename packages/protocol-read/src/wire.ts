@@ -68,6 +68,12 @@ function parseJson(text: string): unknown {
   }
 }
 
+const notFoundMessages = new Set([
+  "Not found!",
+  "抱歉，您访问的对象并不存在！",
+  "抱歉，您訪問的對象並不存在！",
+]);
+
 function rejectMessage(message: unknown): never {
   const fields =
     message && typeof message === "object" && !Array.isArray(message)
@@ -81,6 +87,7 @@ function rejectMessage(message: unknown): never {
     throw new CliError("SESSION_EXPIRED");
   if (/没有权限|无权访问|没有访问权限|permission denied/i.test(detail))
     throw new CliError("FORBIDDEN");
+  if (notFoundMessages.has(detail)) throw new CliError("NOT_FOUND");
   const conflict =
     /状态冲突|已经?(?:被|完成|关闭|解决|修改)|state conflict|already (?:closed|finished|resolved|modified)/i.test(
       detail,
@@ -92,13 +99,23 @@ function rejectMessage(message: unknown): never {
 }
 
 const denyPathPattern = /(?:\/user-deny(?:[-.?/]|$)|\buser-deny(?:[-.]|$)|[?&]m=user&f=deny\b)/i;
+export const DETAIL_PAGE_SELECTOR = "#mainContent .main-col, .main-content, .detail-content";
 
 // HTTP 状态、重定向由传输层先判定；这里绝不解释执行来自页面的脚本。
-export function normalizeResponse(body: string, format: "json" | "html" = "json"): unknown {
+export function normalizeResponse(
+  body: string,
+  format: "json" | "html" = "json",
+  probeAction?: string,
+): unknown {
   const text = body.trim();
-  if (text.startsWith("<") || /^(?:window\.|self\.|parent\.|js::|alert\()/.test(text)) {
+  if (
+    text.startsWith("<") ||
+    /^(?:window\.|self\.|parent\.|js::|alert\(|if\s*\(\s*(?:(?:window|self|parent)\.)?confirm\s*\(|confirm\s*\()/i.test(
+      text,
+    )
+  ) {
     const $ = load(text);
-    const script = text.startsWith("<") ? $("script").text() : text;
+    let script = text.startsWith("<") ? $("script").text() : text;
     if (denyPathPattern.test(script)) {
       throw new CliError("FORBIDDEN");
     }
@@ -112,15 +129,53 @@ export function normalizeResponse(body: string, format: "json" | "html" = "json"
             !$(form).is('#login,[action*="user-login"]') &&
             $(form).find("input[name],textarea[name],select[name]").length > 0,
         );
-    // 仅当存在登录表单、脚本指向登录地址或页面缺少业务主表单时才判定会话过期，避免误伤正常表单页脚本。
-    if (
-      hasLoginForm ||
-      /(?:user-login|[?&]f=login\b)/i.test(script) ||
-      (!hasMainForm && /(?:self|parent)\.location\b/i.test(script))
-    ) {
+    // 优先识别明确登录页或脚本跳转登录地址。
+    if (hasLoginForm || /(?:user-login|[?&]f=login\b)/i.test(script)) {
       throw new CliError("SESSION_EXPIRED", undefined, { login_redirect: true });
     }
-    const alert = /(?:alert|js::error)\s*\(\s*(['"])((?:\\.|[^\\])*?)\1\s*[,)]/is.exec(script);
+    // 详情页可无评论表单。只识别独立响应指令，避免把回调和函数定义当成即时跳转。
+    if (
+      format === "html" &&
+      probeAction === "view" &&
+      !hasMainForm &&
+      $(DETAIL_PAGE_SELECTOR).length
+    ) {
+      script = $("script")
+        .filter((_, el) =>
+          /^\s*(?:if\s*\(\s*)?(?:(?:window|parent|self)\.)?(?:js::|(?:alert|confirm|reload)\s*\(|location\s*[.=])/i.test(
+            $(el).text(),
+          ),
+        )
+        .text();
+    }
+    // 无主表单页时先识别禅道旧版二次确认脚本（如 if(confirm('...')) ...），避免与后续 alert 混排时误分类为参数校验错误。
+    if (!hasMainForm) {
+      const confirmMatch =
+        /(?:(?:window\.|self\.|parent\.)?confirm|js::confirm)\s*\(\s*(['"])((?:\\.|[^\\])*?)\1\s*[,)]/is.exec(
+          script,
+        );
+      if (confirmMatch) {
+        const unescaped = confirmMatch[2]
+          .replace(/\\(['"\\])/g, "$1")
+          .replace(/\\n/g, " ")
+          .replace(/\\r/g, "");
+        const $prompt = load(unescaped, {}, false);
+        $prompt("script,style").remove();
+        const promptText = sanitize($prompt.text().replace(/\s+/g, " ").trim()).slice(0, 240);
+        throw new CliError("STATE_CONFLICT", "服务端要求交互确认，已停止执行", {
+          server_confirm_prompt: promptText,
+          server_excerpt: promptText,
+        });
+      }
+    }
+    // 表单内的上传、模板校验函数也含提示语，只识别脚本开头直接返回的错误。
+    const alertScript =
+      format === "html" && hasMainForm
+        ? $("script")
+            .filter((_, el) => /^\s*(?:window\.)?(?:alert|js::error)\s*\(/i.test($(el).text()))
+            .text()
+        : script;
+    const alert = /(?:alert|js::error)\s*\(\s*(['"])((?:\\.|[^\\])*?)\1\s*[,)]/is.exec(alertScript);
     if (alert) {
       const unescaped = alert[2]
         .replace(/\\(['"\\])/g, "$1")
@@ -128,12 +183,46 @@ export function normalizeResponse(body: string, format: "json" | "html" = "json"
         .replace(/\\r/g, "");
       rejectMessage(unescaped);
     }
-    if (!hasMainForm && /\b(?:location(?:\.href)?\s*=|(?:reload|alert)\s*\()/i.test(script))
-      throw new CliError("PROTOCOL_PARSE_ERROR", "响应需要回读确认，未接受脚本指示的跳转");
+    if (!hasMainForm) {
+      if (format === "html" && /(?:self|parent)\.location\b/i.test(script)) {
+        throw new CliError("SESSION_EXPIRED", undefined, { login_redirect: true });
+      }
+      if (/\b(?:location(?:\.href)?\s*=|(?:reload|alert)\s*\()/i.test(script)) {
+        throw new CliError("PROTOCOL_PARSE_ERROR", "响应需要回读确认，未接受脚本指示的跳转");
+      }
+    }
     if (format === "html") return text;
     throw new CliError("PROTOCOL_PARSE_ERROR", "预期 JSON，却收到了页面");
   }
   if (format === "html" && text === "") return "";
+  // 12.5.3 的详情和列表接口会把错误提示与跳转连续输出为两个带摘要的 JSON。
+  const boundary = format === "json" ? text.search(/}\s*\{\s*"status"/) : -1;
+  if (boundary !== -1) {
+    const first = decodeEnvelope(text.slice(0, boundary + 1), "json");
+    const second = decodeEnvelope(text.slice(boundary + 1), "json");
+    const error = z.object({ result: z.string().optional(), message: z.string() }).safeParse(first);
+    const redirect = z.object({ locate: z.string() }).safeParse(second);
+    if (error.success && redirect.success) {
+      const { result, message } = error.data;
+      const { locate } = redirect.data;
+      if (result === "fail" && locate === "back" && notFoundMessages.has(message)) {
+        throw new CliError("NOT_FOUND");
+      }
+      if (
+        /^(?:您无权访问该|您無權訪問該|Your access to .+ is denied|You have no access to )/i.test(
+          message,
+        ) &&
+        /\/(?:project|product)(?:\/|-index\.html)$/i.test(locate)
+      ) {
+        throw new CliError("FORBIDDEN");
+      }
+    }
+    throw new CliError("PROTOCOL_PARSE_ERROR", "无法识别连续返回的两段 JSON");
+  }
+  return decodeEnvelope(text, format);
+}
+
+function decodeEnvelope(text: string, format: "json" | "html"): unknown {
   const envelope = z.record(z.string(), z.unknown()).safeParse(parseJson(text));
   if (!envelope.success) throw new CliError("PROTOCOL_PARSE_ERROR");
   const { status, result, data, md5, message, reason, locate, load: redirect } = envelope.data;
@@ -142,15 +231,19 @@ export function normalizeResponse(body: string, format: "json" | "html" = "json"
     if (typeof md5 !== "string" || digest !== md5.toLowerCase())
       throw new CliError("PROTOCOL_INTEGRITY_ERROR");
   }
-  if (
-    [locate, redirect].some((value) => typeof value === "string" && denyPathPattern.test(value))
-  ) {
+  const success = status === "success" || result === "success" || result === true;
+  const payload = success && typeof data === "string" ? parseJson(data) : data;
+  // 某些接口把权限跳转放在成功响应的 data 中。
+  const targets = [locate, redirect];
+  if (payload && typeof payload === "object") {
+    if ("locate" in payload) targets.push(payload.locate);
+    if ("load" in payload) targets.push(payload.load);
+  }
+  if (targets.some((value) => typeof value === "string" && denyPathPattern.test(value))) {
     throw new CliError("FORBIDDEN");
   }
   if (
-    [locate, redirect].some(
-      (value) => typeof value === "string" && /user-login|[?&]f=login\b/i.test(value),
-    )
+    targets.some((value) => typeof value === "string" && /user-login|[?&]f=login\b/i.test(value))
   ) {
     throw new CliError("SESSION_EXPIRED", undefined, { login_redirect: true });
   }
@@ -161,10 +254,9 @@ export function normalizeResponse(body: string, format: "json" | "html" = "json"
   ) {
     rejectMessage(message ?? reason);
   }
-  if (format === "html" || (status !== "success" && result !== "success" && result !== true))
+  if (format === "html" || !success)
     throw new CliError("PROTOCOL_PARSE_ERROR", "缺少可识别的成功标记");
   if (data === undefined) return envelope.data;
-  const payload = typeof data === "string" ? parseJson(data) : data;
   if (
     payload &&
     typeof payload === "object" &&

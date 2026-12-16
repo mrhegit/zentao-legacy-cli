@@ -1,2 +1,1 @@
-apps/ztcli-read/bin/ztcli-read text eol=lf
-apps/ztcli-read/bin/ztcli-read.cmd text eol=crlf
+apps/ztcli/bin/ztcli.mjs text eol=lf

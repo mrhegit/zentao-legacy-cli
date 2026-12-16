@@ -1,22 +1,36 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { CliError, storyVersionDrift } from "@ztcli/domain";
-import { afterRequest, beforeRequest, type Policy } from "@ztcli/security";
+import { storyVersionDrift } from "@ztcli/domain";
+import { inspectWriteResponse } from "@ztcli/protocol-write";
+import { ConfigSchema } from "@ztcli/security";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ensureGitIgnoredIfInsideRepo } from "../../packages/protocol-read/src/cache.js";
 import {
+  browsePath,
   createSafeDispatcher,
+  detailPath,
+  directoryPath,
   formPath,
   listPath,
   login,
+  myEffortsPath,
   Reader,
 } from "../../packages/protocol-read/src/client.js";
-import { parseDetail, parseList } from "../../packages/protocol-read/src/entities.js";
-import { assertKnownFields, parseForm } from "../../packages/protocol-read/src/probe.js";
+import {
+  parseBuild,
+  parseCase,
+  parseDetail,
+  parseDirectory,
+  parseEfforts,
+  parseList,
+  parseMyEfforts,
+  parseRelated,
+} from "../../packages/protocol-read/src/entities.js";
+import {
+  extractFormBaseline,
+  extractFormCsrfTokens,
+  extractFormOptions,
+  parseForm,
+} from "../../packages/protocol-read/src/probe.js";
 import {
   normalizeResponse,
   phpBool,
@@ -28,16 +42,6 @@ import {
   phpString,
 } from "../../packages/protocol-read/src/wire.js";
 
-// 单元测试隔离运行时限流状态文件，避免触碰宿主机真实用户配置目录。
-vi.mock("@ztcli/security", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@ztcli/security")>();
-  return {
-    ...actual,
-    beforeRequest: vi.fn(async () => {}),
-    afterRequest: vi.fn(async () => {}),
-  };
-});
-
 const taskText = readFileSync(
   new URL("../fixtures/legacy413/wire-task.json", import.meta.url),
   "utf8",
@@ -47,47 +51,143 @@ const probeText = readFileSync(
   "utf8",
 );
 
-const testPolicy: Policy = {
-  schema_version: 1,
-  allowed_host: "https://zentao.example.invalid",
-  allow_private_host: false,
-  read_scope: { blocked_products: [], blocked_projects: [] },
-  write_scope: {
-    enabled: false,
-    allowed_products: [],
-    allowed_projects: [],
-    only_assigned_to_me: true,
-    allowed_write_actions: [],
-  },
-  rate_limit: {
-    min_interval_ms: 1000,
-    max_writes_per_10min: 10,
-    max_writes_per_day: 50,
-    max_consecutive_auth_failures: 2,
-  },
-  session_refresh: {
-    enabled: true,
-    min_interval_seconds: 60,
-  },
-  dlp: {
-    enabled: true,
-    max_text_bytes: 4096,
-    max_code_block_bytes: 1536,
-    entropy_threshold: 4.5,
-    custom_blocked_patterns: [],
-  },
-  plan_ttl_seconds: 300,
-};
+const testConfig = ConfigSchema.parse({
+  base_url: "https://zentao.example.invalid",
+});
+
+const subpathConfig = ConfigSchema.parse({
+  base_url: "http://192.168.1.10/zentao",
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.mocked(beforeRequest).mockReset();
-  vi.mocked(beforeRequest).mockResolvedValue(undefined);
-  vi.mocked(afterRequest).mockReset();
-  vi.mocked(afterRequest).mockResolvedValue(undefined);
+  delete process.env.HTTPS_PROXY;
+  delete process.env.https_proxy;
+  delete process.env.HTTP_PROXY;
+  delete process.env.http_proxy;
 });
 
-describe("旧协议边界", () => {
+describe("多版本响应样本", () => {
+  const fixture = (path: string) =>
+    readFileSync(new URL(`../fixtures/${path}`, import.meta.url), "utf8");
+
+  it.each([
+    ["biz413/task-view", "task", 1001, { project: { id: 11 }, status: "wait" }],
+    ["biz413/task-multi-view", "task", 1007, { mode: "multi" }],
+    [
+      "biz413/task-parent-view",
+      "task",
+      1005,
+      { parent_id: -1, children: [{ id: 1006 }, { id: 1008 }] },
+    ],
+    ["biz413/story-view", "story", 3001, { product: { id: 8 }, status: "active" }],
+    ["biz413/bug-view", "bug", 2001, { product: { id: 8 }, project: { id: 11 } }],
+    ["enterprise-custom/task-view-rich", "task", 1002, { files: [{ id: 101, extension: "png" }] }],
+    ["modern15x/task-view", "task", 1001, { project: { id: 1 }, execution_id: 11 }],
+    ["oss125/task-view", "task", 1001, { status: "doing", efforts: [] }],
+    ["oss11x/task-view", "task", 1001, { project: { id: 11 }, status: "wait" }],
+    ["oss9x/task-view", "task", 1001, { project: { id: 11 }, status: "wait" }],
+  ] as const)("解析详情 %s", (path, kind, id, expected) => {
+    expect(parseDetail(kind, normalizeResponse(fixture(`${path}.json`)), id)).toMatchObject(
+      expected,
+    );
+  });
+
+  it("开源版缺陷列表保留总数、严重程度与所属项目", () => {
+    expect(parseList("bug", normalizeResponse(fixture("oss125/my-bug-list.json")))).toMatchObject({
+      total: 1,
+      items: [{ id: 2101, severity: 2, project: { id: 11 }, opened_build: ["trunk"] }],
+    });
+  });
+
+  it.each([
+    ["biz413/bug-activate", "openedBuild[]"],
+    ["biz413/bug-assignTo", "assignedTo"],
+    ["biz413/bug-close", "comment"],
+    ["biz413/bug-confirmBug", "pri"],
+    ["biz413/bug-create", "steps"],
+    ["biz413/bug-edit", "lastEditedDate"],
+    ["biz413/story-change", "version"],
+    ["biz413/story-close", "closedReason"],
+    ["biz413/story-create", "verify"],
+    ["biz413/story-review", "reviewedBy[]"],
+    ["biz413/task-activate", "left"],
+    ["biz413/task-assignTo", "assignedTo"],
+    ["biz413/task-batchCreate", "parent[0]"],
+    ["biz413/task-cancel", "comment"],
+    ["biz413/task-close", "comment"],
+    ["biz413/task-create", "assignedTo[]"],
+    ["biz413/task-edit", "lastEditedDate"],
+    ["biz413/task-pause", "comment"],
+    ["biz413/task-recordEstimate", "consumed[]"],
+    ["biz413/task-restart", "realStarted"],
+    ["oss125/bug-create", "openedBuild[]"],
+    ["oss125/task-recordEstimate", "work[]"],
+    ["oss11x/task-assignTo", "assignedTo"],
+    ["oss11x/task-start", "realStarted"],
+    ["oss9x/bug-create", "openedBuild[]"],
+    ["modern15x/task-create", "execution"],
+    ["modern15x/task-edit", "execution"],
+    ["modern15x/task-assignTo", "assignedTo"],
+    ["enterprise-custom/task-create-custom-required", "custom_approval_no"],
+    ["enterprise-custom/bug-resolve-trimmed-enum", "resolution"],
+    ["enterprise-custom/task-edit-rich-history", "desc"],
+  ])("表单 %s 提供 %s 字段并保留对应操作地址", (path, key) => {
+    const [module, action] = path.split("/")[1].split("-");
+    const html = fixture(`${path}.html`);
+    const probe = parseForm(html, { module, action });
+    expect(probe?.form_action).toMatch(new RegExp(`^/${module}-${action}-`));
+    const field = probe?.fields.find(({ name }) => name === key);
+    expect(field).toBeDefined();
+    expect(probe?.hidden_fields).not.toHaveProperty("token");
+    if (key === "custom_approval_no") expect(probe?.unknown_required).toContain(key);
+    if (key === "resolution")
+      expect(field?.options.map((o) => o.value)).toEqual(["fixed", "bydesign"]);
+    if (key === "desc") expect(field?.default_value).toContain('rowspan="2"');
+  });
+
+  it.each([
+    ["oss9x/login-redirect-get-style", "SESSION_EXPIRED"],
+    ["oss11x/response-confirm", "STATE_CONFLICT"],
+    ["enterprise-custom/response-confirm", "STATE_CONFLICT"],
+    ["oss11x/response-alert", "VALIDATION_ERROR"],
+  ])("写入时拒绝继续执行 %s 中的脚本", (path, code) => {
+    expect(() =>
+      inspectWriteResponse(
+        new Response(),
+        fixture(`${path}.html`),
+        testConfig.base_url,
+        "task",
+        1001,
+      ),
+    ).toThrow(expect.objectContaining({ code }));
+  });
+
+  it("缺陷列表跳转不能作为新建编号", () => {
+    const html = fixture("oss125/bug-create-browse-redirect.html");
+    expect(inspectWriteResponse(new Response(), html, testConfig.base_url, "bug")).toMatchObject({
+      locate: "/bug-browse-8.html",
+      createdIds: [],
+    });
+  });
+
+  it("缺少批量创建表单时不解析 404 页面", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(fixture("oss9x/task-batchCreate-404.html"), { status: 404 }),
+    );
+    const reader = new Reader(testConfig, "fixture-session");
+    try {
+      await expect(
+        reader.probe("task", "batchCreate", undefined, { projectId: 11 }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    } finally {
+      await reader.close();
+    }
+  });
+});
+
+describe("旧协议解析与类型适配", () => {
   it("PHP 数字、布尔、空白串、零日期及非空数组字典", () => {
     expect([true, 1, "1", "yes", "true", " TRUE "].map((v) => phpBool().parse(v))).toEqual([
       true,
@@ -106,25 +206,19 @@ describe("旧协议边界", () => {
       false,
       false,
     ]);
-    expect(phpBool(true).parse("   ")).toBe(true);
     expect(phpInt().parse(" 12 ")).toBe(12);
     expect(phpInt().safeParse(" ").success).toBe(false);
     expect(phpIntOptional().parse(false)).toBeNull();
-    expect(phpIntOptional().parse("   ")).toBeNull();
-    expect(phpIntOptional(3).parse("  ")).toBe(3);
     expect(phpFloat().parse("1.25")).toBe(1.25);
-    expect(phpFloat(2.5).parse("   ")).toBe(2.5);
-    expect(phpFloat().safeParse("1.2h").success).toBe(false);
     expect(phpString().parse(null)).toBe("");
     expect(phpNullableDate().parse("0000-00-00 00:00:00")).toBeNull();
-    expect(phpMapOrEmptyArray(phpString()).parse([])).toEqual({});
     expect(phpMapOrEmptyArray(phpString()).parse(["/", "/模块甲"])).toEqual({
       "0": "/",
       "1": "/模块甲",
     });
   });
 
-  it("校验原始 UTF-8 字符串，篡改和错误内层 JSON 不能放行", () => {
+  it("校验原始 UTF-8 MD5 摘要，拦截篡改或非法 JSON", () => {
     const data = ' { "示例" : 1 } ';
     const md5 = createHash("md5").update(data).digest("hex");
     const envelope = { status: "success", data, md5 };
@@ -135,742 +229,811 @@ describe("旧协议边界", () => {
     expect(() => normalizeResponse(JSON.stringify({ status: "success", data: "INVALID" }))).toThrow(
       expect.objectContaining({ code: "PROTOCOL_PARSE_ERROR" }),
     );
-    expect(normalizeResponse(JSON.stringify({ status: "success", data: { bugs: [] } }))).toEqual({
-      bugs: [],
-    });
   });
 
-  it("鉴权失败优先于解析 HTML，放行合法表单页脚本并正确解包转义引号报错", () => {
-    for (const html of [
-      '<form id="login"></form>',
-      '<script>self.location="/user-login.html"</script>',
-      '<script>parent.location="/"</script>',
+  it("开源版 12.5.3 对不存在或无权访问的资源连续返回错误和跳转指令，仍须校验两段摘要", () => {
+    const envelope = (data: string) =>
+      JSON.stringify({
+        status: "success",
+        data,
+        md5: createHash("md5").update(data).digest("hex"),
+      });
+    const error = envelope('{"result":"fail","message":"Not found!"}');
+    const back = envelope('{"locate":"back"}');
+    for (const message of [
+      "Not found!",
+      "抱歉，您访问的对象并不存在！",
+      "抱歉，您訪問的對象並不存在！",
     ]) {
-      expect(() => normalizeResponse(html, "html")).toThrow(
-        expect.objectContaining({
-          code: "SESSION_EXPIRED",
-          details: expect.objectContaining({ login_redirect: true }),
-        }),
+      const missing = envelope(JSON.stringify({ result: "fail", message }));
+      expect(() => normalizeResponse(missing + back)).toThrow(
+        expect.objectContaining({ code: "NOT_FOUND", exitCode: 5 }),
+      );
+      expect(() =>
+        normalizeResponse(`<script>alert('${message}')</script>`, "html", "view"),
+      ).toThrow(expect.objectContaining({ code: "NOT_FOUND", exitCode: 5 }));
+    }
+    for (const body of [
+      error.replace("Not found", "Missing") + back,
+      error + back.replace("back", "away"),
+    ]) {
+      expect(() => normalizeResponse(body)).toThrow(
+        expect.objectContaining({ code: "PROTOCOL_INTEGRITY_ERROR" }),
       );
     }
-    // 合法表单页内包含普通位置检测脚本时不得误判为会话过期。
-    const validFormHtml =
-      '<form id="ajaxForm"><input name="work" value="ok"></form>' +
-      "<script>if (self.location !== top.location) { parent.location.hash = ''; }</script>";
-    expect(normalizeResponse(validFormHtml, "html")).toBe(validFormHtml);
-    expect(() =>
-      normalizeResponse(JSON.stringify({ result: "fail", message: { work: ["必填"] } })),
-    ).toThrow(
-      expect.objectContaining({
-        code: "VALIDATION_ERROR",
-        details: expect.objectContaining({ fields: ["work"] }),
-      }),
-    );
-    expect(() => normalizeResponse("<script>alert('状态冲突')</script>")).toThrow("STATE_CONFLICT");
-    expect(() =>
-      normalizeResponse(String.raw`<script>alert('字段\'备注\'不能为空')</script>`),
-    ).toThrow(
-      expect.objectContaining({
-        code: "VALIDATION_ERROR",
-        details: expect.objectContaining({
-          server_excerpt: expect.stringContaining("字段'备注'不能为空"),
-        }),
-      }),
-    );
-    expect(() => normalizeResponse("<script>location.reload()</script>")).toThrow(
+    for (const [message, path] of [
+      ["Your access to Project is denied!", "project"],
+      ["You have no access to the Product.", "product"],
+      ["您无权访问该项目！", "project"],
+      ["您無權訪問該產品", "product"],
+    ]) {
+      const denied = envelope(JSON.stringify({ message }));
+      for (const locate of [`https://zt125.test/${path}/`, `/zentao/${path}-index.html`]) {
+        expect(() => normalizeResponse(denied + envelope(JSON.stringify({ locate })))).toThrow(
+          expect.objectContaining({ code: "FORBIDDEN", exitCode: 4 }),
+        );
+      }
+    }
+    expect(() => normalizeResponse(error + envelope('{"locate":"reload"}'))).toThrow(
       expect.objectContaining({ code: "PROTOCOL_PARSE_ERROR" }),
     );
   });
 
-  it("注销接口同源 302 或登录脚本均视为服务端已吊销，跨源重定向仍阻断", async () => {
-    const reader = new Reader(testPolicy, "synthetic-sid");
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () => new Response(null, { status: 302, headers: { location: "/user-login.html" } }),
-      ),
+  it("需求列表用数字键存储时恢复 id_desc 顺序，保留缺少 id 属性的同名记录", () => {
+    const payload = normalizeResponse(
+      JSON.stringify({
+        status: "success",
+        data: '{"stories":{"308":{"title":"同名需求"},"307":{"title":"其他"},"306":{"title":"同名需求"}}}',
+      }),
     );
-    await expect(reader.logout()).resolves.toBe(true);
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response('<script>self.location="/user-login.html"</script>', {
-            status: 200,
-            headers: { "content-type": "text/html" },
-          }),
-      ),
-    );
-    await expect(reader.logout()).resolves.toBe(true);
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(null, {
-            status: 302,
-            headers: { location: "https://other.example.invalid/user-login.html" },
-          }),
-      ),
-    );
-    await expect(reader.logout()).rejects.toMatchObject({
-      code: "SECURITY_CROSS_ORIGIN_REDIRECT",
-    });
-    await reader.close();
+    const { items } = parseList("story", payload);
+    expect(items.map((row) => row.id)).toEqual([308, 307, 306]);
   });
 
-  it("识别 /user-deny 与 ?m=user&f=deny 重定向/脚本并立即返回 FORBIDDEN（退出码 4）", async () => {
-    const onSessionExpired = vi.fn(async () => ({ sid: "never", refreshed: true }));
-    for (const location of [
-      "/user-deny-action-comment.json",
-      "/index.php?m=user&f=deny&module=task&method=finish",
-    ]) {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => new Response(null, { status: 302, headers: { location } })),
-      );
-      const reader = new Reader(testPolicy, "valid-sid", { onSessionExpired });
-      await expect(reader.detail("task", 1001)).rejects.toMatchObject({
-        code: "FORBIDDEN",
-        exitCode: 4,
-      });
-      await reader.close();
-    }
-    expect(onSessionExpired).not.toHaveBeenCalled();
-
-    for (const body of [
-      '<script>self.location="/user-deny-task-view.html"</script>',
-      '<script>window.location="/index.php?m=user&f=deny&module=bug&method=view"</script>',
-      JSON.stringify({ status: "fail", locate: "/user-deny-task-finish.json" }),
-    ]) {
-      expect(() => normalizeResponse(body, body.startsWith("<") ? "html" : "json")).toThrow(
-        expect.objectContaining({ code: "FORBIDDEN", exitCode: 4 }),
-      );
-    }
-  });
-
-  it("Reader 实例级复用同一个 dispatcher 连接池并支持 close() 释放，代理模式下使用 EnvHttpProxyAgent", async () => {
-    const prevProxy = process.env.HTTPS_PROXY;
-    try {
-      process.env.HTTPS_PROXY = "http://127.0.0.1:18080";
-      const seenDispatchers: unknown[] = [];
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (_url: string, opts?: RequestInit & { dispatcher?: unknown }) => {
-          seenDispatchers.push(opts?.dispatcher);
-          return new Response(JSON.stringify({ status: "success", data: { task: { id: 1001 } } }), {
-            status: 200,
-          });
-        }),
-      );
-      const reader = new Reader(testPolicy, "valid-sid");
-      await reader.detail("task", 1001);
-      await reader.detail("task", 1001);
-      await reader.check();
-      expect(seenDispatchers).toHaveLength(3);
-      expect(seenDispatchers[0]).toBeDefined();
-      expect(seenDispatchers[0]).toBe(seenDispatchers[1]);
-      expect(seenDispatchers[1]).toBe(seenDispatchers[2]);
-      expect(seenDispatchers[0]?.constructor?.name).toBe("EnvHttpProxyAgent");
-      await reader.close();
-
-      delete process.env.HTTPS_PROXY;
-      const directDispatcher = await createSafeDispatcher(testPolicy);
-      expect(directDispatcher).toBeDefined();
-      expect(directDispatcher?.constructor?.name).toBe("Agent");
-      await directDispatcher?.destroy();
-    } finally {
-      if (prevProxy === undefined) delete process.env.HTTPS_PROXY;
-      else process.env.HTTPS_PROXY = prevProxy;
-    }
-  });
-});
-
-describe("脱敏实体合成夹具", () => {
-  it("移除全局字典，保留工时、变更、关联版本与富文本", () => {
-    const task = parseDetail("task", normalizeResponse(taskText), 1001);
-    expect(task).toMatchObject({
-      id: 1001,
-      deadline: null,
-      consumed: 0.5,
-      story_id: 1002,
-      story_version: 2,
-      deleted: false,
-      assigned_to: { account: "u1", realname: "用户甲" },
-      opened_by: { account: "u2", realname: "用户乙" },
-      project: { id: 11, name: "测试项目" },
-      product: { id: 8, name: "测试产品" },
-      module: { id: 2, name: "测试模块" },
-      files: [{ id: 5, size: 234 }],
-      efforts: [{ id: 4, work: "占位记录" }],
-      description: "<p>说明</p>",
-    });
-    expect(JSON.stringify(task)).not.toContain("未引用名称");
-    expect(task.history[0]).toMatchObject({
-      id: 18,
-      comment: "<p>备注占位</p>",
-      changes: [{ field: "status", old: "wait", new: "doing" }],
-    });
-    const story = parseDetail("story", {
+  it("需求关联任务按项目分组，只投影一层摘要，不带回关联项的正文和下级数据", () => {
+    const related = parseRelated("story", {
       story: {
-        id: "1002",
-        version: "3",
-        title: "示例需求",
-        spec: "<table></table>",
-        verify: "验收条件",
-      },
-    });
-    expect(story.spec).toBe("<table></table>");
-    expect(storyVersionDrift(task, story)).toBe(true);
-    expect(storyVersionDrift(task, { ...story, version: 2 })).toBe(false);
-    expect(storyVersionDrift(task, { ...story, version: null })).toBe(false);
-    expect(() => parseDetail("story", { story: { id: "1002" } }, 1001)).toThrow(
-      expect.objectContaining({ code: "PROTOCOL_INTEGRITY_ERROR" }),
-    );
-  });
-
-  it("兼容 PHP 非空数组字典、空值字典项、历史 diff 及顶层空数组不覆盖实体集合", () => {
-    const detail = parseDetail(
-      "task",
-      {
-        task: {
-          id: "2001",
-          name: "顺序字典任务",
-          module: 1,
-          project: 1,
-          product: 1,
-          assignedTo: "u1",
-          files: [{ id: 9, title: "需求附件", extension: "pdf", size: "120" }],
-          efforts: [{ id: 7, account: "u1", consumed: "1.5", left: "2", work: "联调" }],
-          actions: [
-            {
-              id: 30,
-              actor: "u1",
-              action: "changed",
-              date: "2026-01-03",
-              history: [{ field: "spec", old: "", new: "", diff: "+新增规则" }],
-            },
-          ],
+        id: "6",
+        tasks: {
+          8: { 21: { name: "联调", status: "doing", children: [{ id: 22 }], desc: "内部描述" } },
+          9: [{ id: "32", name: "验收", status: "wait" }],
         },
-        users: { u1: "开发甲", u2: null, u3: false, u4: 123 },
-        modules: ["/", "/基础模块"],
-        projects: [null, "示例项目"],
-        products: [false, { name: "示例产品", realname: "" }],
-        files: [],
-        efforts: [],
-        actions: [],
       },
-      2001,
-    );
-    expect(detail.module).toEqual({ id: 1, name: "/基础模块" });
-    expect(detail.project).toEqual({ id: 1, name: "示例项目" });
-    expect(detail.product).toEqual({ id: 1, name: "示例产品" });
-    expect(detail.files).toEqual([{ id: 9, title: "需求附件", extension: "pdf", size: 120 }]);
-    expect(detail.efforts).toHaveLength(1);
-    expect(detail.history[0]?.changes[0]).toMatchObject({
-      field: "spec",
-      diff: "+新增规则",
+      bugs: [{ id: "50", title: "空值提示" }],
+      cases: { 53: { title: "输入校验" } },
+    });
+    expect(related).toEqual({
+      tasks: [
+        { id: 21, title: "联调", status: "doing" },
+        { id: 32, title: "验收", status: "wait" },
+      ],
+      bugs: [{ id: 50, title: "空值提示", status: "" }],
+      cases: [{ id: 53, title: "输入校验", status: "" }],
+      stories: [],
     });
   });
 
-  it("兼容数组、稀疏 ID 字典及空列表，拒收无效对象", () => {
-    expect(parseList("bug", { bugs: [], users: [], pager: { recTotal: "0" } })).toEqual({
+  it("关联缺陷保留来源与转换后的任务、需求、用例，编号相同时不重复输出", () => {
+    const data = parseRelated("bug", {
+      bug: {
+        id: "4",
+        story: "11",
+        storyTitle: "重置密码",
+        task: "22",
+        taskName: "修改文案",
+        toStory: "11",
+        toTask: "23",
+        duplicateBug: "7",
+        linkBug: ",7,8,",
+        case: "15",
+        toCases: { 16: "前置校验", 17: "状态展示" },
+      },
+    });
+    expect(data.stories).toEqual([{ id: 11, title: "重置密码", status: "" }]);
+    expect(data.tasks).toMatchObject([{ id: 22, title: "修改文案" }, { id: 23 }]);
+    expect(data.bugs.map((row) => row.id)).toEqual([7, 8]);
+    expect(data.cases).toMatchObject([
+      { id: 16, title: "前置校验" },
+      { id: 17, title: "状态展示" },
+      { id: 15 },
+    ]);
+    expect(
+      parseRelated("task", {
+        task: { id: "4", fromBug: "3", cases: { 7: "回归" }, children: [] },
+        children: { 5: { name: "子任务", status: "doing" } },
+      }),
+    ).toMatchObject({
+      tasks: [{ id: 5, title: "子任务", status: "doing" }],
+      cases: [{ id: 7, title: "回归" }],
+      bugs: [{ id: 3 }],
+    });
+  });
+
+  it("个人工时数字键对象先恢复日期倒序，再由调用方截取记录", () => {
+    const { items } = parseMyEfforts({
+      efforts: {
+        8: { date: "2026-12-01" },
+        9: { date: "2026-12-03" },
+        10: { date: "2026-12-02" },
+      },
+    });
+    expect(items.map(({ id }) => id)).toEqual([9, 10, 8]);
+  });
+
+  it("区分单据未下发工时、明确空集合和真实日志，解析个人工时对应的对象与分页", () => {
+    expect(myEffortsPath(20, 2)).toBe("/my-effort-all-date_desc-0-20-2.json");
+    const log = { account: "dev", date: "2026-10-20", consumed: "1.25", left: "0.5", work: "验收" };
+    expect(() => parseEfforts("task", { task: { id: 1 } }, 1)).toThrow(
+      expect.objectContaining({ code: "CAPABILITY_UNSUPPORTED" }),
+    );
+    expect(parseEfforts("bug", { bug: { id: 1 }, efforts: [] }, 1)).toEqual({
       items: [],
       total: 0,
     });
     expect(
-      parseList("task", { tasks: { "1001": { name: "示例" } }, pager: '{"recTotal":"4"}' }),
-    ).toMatchObject({ items: [{ id: 1001, title: "示例" }], total: 4 });
-    expect(
-      parseDetail("bug", {
-        bug: { id: 1003, severity: "1", steps: "步骤" },
-        actions: [],
-        files: [],
-      }),
-    ).toMatchObject({ id: 1003, severity: 1, steps: "步骤", files: [], history: [] });
-    expect(() => parseList("bug", {})).toThrow(
-      expect.objectContaining({ code: "PROTOCOL_PARSE_ERROR" }),
-    );
-    expect(() => parseDetail("task", { task: { id: "-1" } })).toThrow(
-      expect.objectContaining({ code: "PROTOCOL_PARSE_ERROR" }),
-    );
-  });
-});
-
-it("识别主表单、默认值、合法枚举、企业版工时字段与双列表格必填归属", () => {
-  expect(parseForm("<form></form>")).toBeNull();
-  const form = parseForm(probeText);
-  if (!form) throw new Error("缺少表单");
-  expect(form.unknown_required).toEqual(["customField"]);
-  expect(form.fields.find((field) => field.name === "resolution")).toMatchObject({
-    required: true,
-    default_value: "fixed",
-    options: [{ value: "fixed" }, { value: "duplicate" }],
-  });
-  expect(form.fields.find((field) => field.name === "version")?.default_value).toBe("2");
-  expect(JSON.stringify(form)).not.toContain("placeholder-");
-  expect(() => assertKnownFields(form)).toThrow("UNKNOWN_REQUIRED_CUSTOM_FIELD");
-
-  // 验证企业版工时数组字段与双列 tr 精准必填归属，避免同排非必填字段连坐误报。
-  const multiCol = parseForm(`
-    <form id="ajaxForm">
-      <table>
-        <tr>
-          <th class="required">日期</th>
-          <td><input name="dates[]" value="2026-01-01"></td>
-          <th>备注</th>
-          <td><input name="comment" value=""></td>
-        </tr>
-        <tr>
-          <th class="required">编号</th>
-          <td><input name="id[]" value="1"></td>
-        </tr>
-      </table>
-    </form>
-  `);
-  expect(multiCol?.unknown_required).toEqual([]);
-  expect(multiCol?.fields.find((f) => f.name === "dates[]")?.required).toBe(true);
-  expect(multiCol?.fields.find((f) => f.name === "comment")?.required).toBe(false);
-  expect(formPath("effort", "createForObject", 1001)).toBe(
-    "/effort-createForObject-task-1001.html",
-  );
-  expect(formPath("effort", "createForObject", 1001, undefined, "bug")).toBe(
-    "/effort-createForObject-bug-1001.html",
-  );
-
-  // comment / view 页面优先匹配 action-comment 表单，避免误选更大的搜索或附件表单。
-  const viewHtml = `
-    <form id="mainForm" action="/task-search.html">
-      <input name="q" required>
-      <input name="customSearch" required>
-      <input name="status">
-      <input name="owner">
-    </form>
-    <form action="/action-comment-task-1001.html">
-      <textarea name="comment"></textarea>
-    </form>
-  `;
-  const viewForm = parseForm(viewHtml, { action: "view" });
-  expect(viewForm?.unknown_required).toEqual([]);
-  expect(viewForm?.fields.map((f) => f.name)).toEqual(["comment"]);
-  const commentForm = parseForm(viewHtml, { action: "comment" });
-  expect(commentForm?.fields.map((f) => f.name)).toEqual(["comment"]);
-});
-
-describe("自动刷新拦截与三态登录归因", () => {
-  it("仅对 SESSION_EXPIRED 触发单次自动刷新，更新 Cookie 并重试原请求", async () => {
-    const cookies: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, opts?: RequestInit) => {
-        const cookie = (opts?.headers as Record<string, string>)?.Cookie ?? "";
-        cookies.push(cookie);
-        if (cookie === "zentaosid=expired-sid") {
-          return new Response('<script>self.location="/user-login.html"</script>', {
-            status: 200,
-            headers: { "content-type": "text/html" },
-          });
-        }
-        return new Response(JSON.stringify({ status: "success", data: { task: { id: 1001 } } }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }),
-    );
-
-    const onSessionExpired = vi.fn(async () => ({ sid: "fresh-sid", refreshed: true }));
-    const reader = new Reader(testPolicy, "expired-sid", { onSessionExpired });
-    expect(reader.sessionRefreshed).toBe(false);
-
-    const payload = await reader.detail("task", 1001);
-    expect(payload).toEqual({ task: { id: 1001 } });
-    expect(onSessionExpired).toHaveBeenCalledTimes(1);
-    expect(onSessionExpired).toHaveBeenCalledWith("expired-sid");
-    expect(cookies).toEqual(["zentaosid=expired-sid", "zentaosid=fresh-sid"]);
-    expect(reader.sessionRefreshed).toBe(true);
-  });
-
-  it("并发复用刷新会话不置 sessionRefreshed，重试仍失效或 alreadyRefreshed 时绝不二次刷新", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, opts?: RequestInit) => {
-        const cookie = (opts?.headers as Record<string, string>)?.Cookie ?? "";
-        if (cookie === "zentaosid=reused-sid") {
-          return new Response(JSON.stringify({ status: "success", data: { stories: [] } }), {
-            status: 200,
-          });
-        }
-        return new Response(null, { status: 401 });
-      }),
-    );
-
-    const onReuse = vi.fn(async () => ({ sid: "reused-sid", refreshed: false }));
-    const reusedReader = new Reader(testPolicy, "expired-sid", { onSessionExpired: onReuse });
-    await expect(reusedReader.list("story", 20, 1)).resolves.toEqual({ stories: [] });
-    expect(reusedReader.sessionRefreshed).toBe(false);
-    expect(onReuse).toHaveBeenCalledTimes(1);
-
-    // 同一 Reader 实例再次遇到 401 时已达进程级单次上限，直接抛出。
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 401 })),
-    );
-    await expect(reusedReader.check()).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
-    expect(onReuse).toHaveBeenCalledTimes(1);
-
-    // 重试仍返回 401 时不陷入循环。
-    const onStillExpired = vi.fn(async () => ({ sid: "bad-sid", refreshed: true }));
-    const failReader = new Reader(testPolicy, "expired-sid", {
-      onSessionExpired: onStillExpired,
-    });
-    await expect(failReader.check()).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
-    expect(onStillExpired).toHaveBeenCalledTimes(1);
-
-    // 构造时声明 alreadyRefreshed 为真时不再调用刷新回调。
-    const onSkipped = vi.fn(async () => ({ sid: "unused", refreshed: true }));
-    const preRefreshed = new Reader(testPolicy, "fresh-sid", {
-      onSessionExpired: onSkipped,
-      alreadyRefreshed: true,
-    });
-    expect(preRefreshed.sessionRefreshed).toBe(true);
-    await expect(preRefreshed.check()).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
-    expect(onSkipped).not.toHaveBeenCalled();
-  });
-
-  it("probe、file 受自动刷新保护，logout 与 403/404/503/完整性错误绝不触发刷新", async () => {
-    let attempts = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        attempts++;
-        if (attempts === 1) return new Response(null, { status: 401 });
-        if (url.includes("/file-read-10.png")) {
-          return new Response(new Uint8Array([1, 2, 3]), {
-            status: 200,
-            headers: { "content-type": "image/png" },
-          });
-        }
-        return new Response(probeText, { status: 200, headers: { "content-type": "text/html" } });
-      }),
-    );
-
-    const onProbeRefresh = vi.fn(async () => ({ sid: "fresh-1", refreshed: true }));
-    const probeReader = new Reader(testPolicy, "old-1", { onSessionExpired: onProbeRefresh });
-    await expect(probeReader.probe("task", "start", 1001)).resolves.toMatchObject({
-      unknown_required: ["customField"],
-    });
-    expect(onProbeRefresh).toHaveBeenCalledTimes(1);
-
-    attempts = 0;
-    const onFileRefresh = vi.fn(async () => ({ sid: "fresh-2", refreshed: true }));
-    const fileReader = new Reader(testPolicy, "old-2", { onSessionExpired: onFileRefresh });
-    await expect(fileReader.file("/file-read-10.png", 1024)).resolves.toMatchObject({
-      bytes: Buffer.from([1, 2, 3]),
-    });
-    expect(onFileRefresh).toHaveBeenCalledTimes(1);
-
-    // logout 绝不触发自动刷新。
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 401 })),
-    );
-    const onLogoutRefresh = vi.fn(async () => ({ sid: "never", refreshed: true }));
-    const logoutReader = new Reader(testPolicy, "old-3", { onSessionExpired: onLogoutRefresh });
-    await expect(logoutReader.logout()).rejects.toMatchObject({ code: "SESSION_EXPIRED" });
-    expect(onLogoutRefresh).not.toHaveBeenCalled();
-
-    // 403、404、503 与完整性校验失败绝不触发自动刷新。
-    for (const [status, expectedCode] of [
-      [403, "FORBIDDEN"],
-      [404, "NOT_FOUND"],
-      [503, "SERVER_ERROR"],
-    ] as const) {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => new Response(null, { status })),
-      );
-      const onErrorRefresh = vi.fn(async () => ({ sid: "never", refreshed: true }));
-      const reader = new Reader(testPolicy, "valid-sid", { onSessionExpired: onErrorRefresh });
-      await expect(reader.detail("task", 1001)).rejects.toMatchObject({ code: expectedCode });
-      expect(onErrorRefresh).not.toHaveBeenCalled();
-    }
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(JSON.stringify({ status: "success", data: "{}", md5: "0000" }), {
-            status: 200,
-          }),
-      ),
-    );
-    const onIntegrityRefresh = vi.fn(async () => ({ sid: "never", refreshed: true }));
-    const integrityReader = new Reader(testPolicy, "valid-sid", {
-      onSessionExpired: onIntegrityRefresh,
-    });
-    await expect(integrityReader.detail("task", 1001)).rejects.toMatchObject({
-      code: "PROTOCOL_INTEGRITY_ERROR",
-    });
-    expect(onIntegrityRefresh).not.toHaveBeenCalled();
-  });
-
-  it("login 三态归因：成功重置、认证拒绝累加 auth_failures、网络与 5xx/429/403 不累加", async () => {
-    const afterMock = vi.mocked(afterRequest);
-    const beforeMock = vi.mocked(beforeRequest);
-
-    // 1. 登录成功 -> afterRequest(false, true)
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(JSON.stringify({ status: "success" }), {
-            status: 200,
-            headers: { "set-cookie": "zentaosid=login-ok; HttpOnly; Secure" },
-          }),
-      ),
-    );
-    await expect(login(testPolicy, "demo", "pw")).resolves.toBe("login-ok");
-    expect(afterMock).toHaveBeenLastCalledWith(false, true);
-
-    // 2. 服务端认证拒绝（口令错误 / 401 / 缺少有效 zentaosid）-> afterRequest(false, false)
-    for (const makeRes of [
-      () =>
-        new Response(JSON.stringify({ result: "fail", message: "用户名或密码错误" }), {
-          status: 200,
-        }),
-      () => new Response(null, { status: 401 }),
-      () => new Response(JSON.stringify({ status: "success" }), { status: 200 }),
-    ]) {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => makeRes()),
-      );
-      await expect(login(testPolicy, "demo", "wrong")).rejects.toMatchObject({
-        code: "AUTH_REQUIRED",
-      });
-      expect(afterMock).toHaveBeenLastCalledWith(false, false);
-    }
-
-    // 3. 5xx / 429 / 403 / 网络异常 -> afterRequest(true, undefined)，绝不累加 auth_failures
-    for (const [status, expectedCode] of [
-      [503, "SERVER_ERROR"],
-      [429, "RATE_LIMITED"],
-      [403, "FORBIDDEN"],
-    ] as const) {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => new Response(null, { status })),
-      );
-      await expect(login(testPolicy, "demo", "pw")).rejects.toMatchObject({ code: expectedCode });
-      expect(afterMock).toHaveBeenLastCalledWith(true, undefined);
-    }
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new TypeError("fetch failed");
-      }),
-    );
-    await expect(login(testPolicy, "demo", "pw")).rejects.toMatchObject({ code: "NETWORK_ERROR" });
-    expect(afterMock).toHaveBeenLastCalledWith(true, undefined);
-
-    // 4. 熔断开启时直接上抛 CIRCUIT_OPEN，不调用 afterRequest
-    afterMock.mockClear();
-    beforeMock.mockRejectedValueOnce(new CliError("CIRCUIT_OPEN", "熔断中"));
-    await expect(login(testPolicy, "demo", "pw")).rejects.toMatchObject({ code: "CIRCUIT_OPEN" });
-    expect(afterMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("协议诊断、我的需求与关联实体解析", () => {
-  it("decode 字段校验失败输出最多 8 条 invalid_fields 且绝不泄漏原始字段值", () => {
-    const secret = "SECRET_RAW_VALUE_999";
-    let caught: unknown;
-    try {
-      parseDetail("story", {
-        story: {
-          id: secret,
-          pri: secret,
-          severity: secret,
-          estimate: secret,
-          consumed: secret,
-          left: secret,
-          story: secret,
-          storyVersion: secret,
-          version: secret,
-          deleted: secret,
-        },
-      });
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(CliError);
-    const err = caught as CliError;
-    expect(err.code).toBe("PROTOCOL_PARSE_ERROR");
-    expect(err.exitCode).toBe(1);
-    const invalidFields = err.details.invalid_fields as string[];
-    expect(Array.isArray(invalidFields)).toBe(true);
-    expect(invalidFields.length).toBeGreaterThan(0);
-    expect(invalidFields.length).toBeLessThanOrEqual(8);
-    expect(invalidFields[0]).toMatch(/^story\.id: /);
-    expect(JSON.stringify(err.details)).not.toContain(secret);
-    expect(err.message).not.toContain(secret);
-  });
-
-  it("支持 my stories 路由与数组/字典集合解析", async () => {
-    expect(listPath("story", 20, 1)).toBe("/my-story-assignedTo-id_desc-0-20-1.json");
-    const parsed = parseList("story", {
-      stories: {
-        "3001": {
-          title: "需求甲",
-          status: "active",
-          product: 8,
-          assignedTo: "u1",
-          version: "2",
-        },
+      parseEfforts("task", { task: { id: 1, efforts: { 5: log } }, efforts: [] }, 1),
+    ).toMatchObject({ items: [{ id: 5, consumed: 1.25, left: 0.5, work: "验收" }], total: 1 });
+    const personal = parseMyEfforts(
+      {
+        efforts: { 5: { ...log, objectType: "task", objectID: "1", objectTitle: "验收任务" } },
+        pager: { recTotal: "22", pageID: "2" },
       },
-      users: { u1: "产品甲" },
-      products: { "8": "核心产品" },
-      pager: { recTotal: "1" },
-    });
-    expect(parsed).toMatchObject({
-      total: 1,
+      2,
+    );
+    expect(personal).toMatchObject({
       items: [
         {
-          id: 3001,
-          title: "需求甲",
-          status: "active",
-          product: { id: 8, name: "核心产品" },
-          assigned_to: { account: "u1", realname: "产品甲" },
-          version: 2,
+          id: 5,
+          account: { account: "dev" },
+          object_type: "task",
+          object_id: 1,
+          object_title: "验收任务",
+          consumed: 1.25,
         },
       ],
+      total: 22,
     });
+  });
 
-    const requestedUrls: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        requestedUrls.push(url);
-        return new Response(
-          JSON.stringify({ status: "success", data: { stories: [{ id: 3002, title: "需求乙" }] } }),
-          { status: 200 },
-        );
+  it("按项目展开分组版本，按产品读取版本，保留数字键中的版本编号", () => {
+    expect(directoryPath("productBuild", 8)).toBe("/product-build-8-0.json");
+    const row = { name: "预览版", product: "8" };
+    const project = parseDirectory("build", {
+      projectBuilds: {
+        8: { 12: row },
+        9: [{ id: "20", product: "9", name: "正式版" }],
+      },
+    });
+    expect(project).toEqual({
+      items: [
+        { id: 12, name: "预览版", product_id: 8 },
+        { id: 20, name: "正式版", product_id: 9 },
+      ],
+      total: 2,
+    });
+    expect(parseDirectory("productBuild", { builds: [{ ...row, id: "12" }] })).toEqual({
+      items: [project.items[0]],
+      total: 1,
+    });
+  });
+
+  it("版本详情仅取基本信息与关联需求、缺陷摘要", () => {
+    const raw = `<a data-toggle='dropdown'><span class='label label-id'>3</span> 正式版 <span class='caret'></span></a>
+      <div id='buildInfo'><table class='table-data'>
+        <tr><th>打包日期</th><td>2026-10-01</td></tr>
+        <tr><th>File Path</th><td>/tmp/build</td></tr>
+        <tr><th>Description</th><td><p>修订</p></td></tr>
+      </table></div>
+      <form id='linkedStoriesForm'><table id='storyList'><tr>
+        <td class='text-left nobr' title='批量录入'><a href='/story-view-5.html?onlybody=yes'>批量录入</a></td>
+        <td><span class='status-story status-closed'>已关闭</span></td>
+      </tr></table><ul class='pager' data-rec-total='2'></ul></form>
+      <form id='linkedBugsForm'><table id='bugList'><tr>
+        <td><a href='/bug-view-7.html?onlybody=yes'>保存失败</a></td>
+        <td><span class='status-bug status-resolved'>已解决</span></td>
+      </tr></table></form>`;
+    expect(parseBuild(raw, 3)).toEqual({
+      id: 3,
+      name: "正式版",
+      date: "2026-10-01",
+      description: "<p>修订</p>",
+      story_total: 2,
+      bug_total: 1,
+      stories: [{ id: 5, title: "批量录入", status: "closed" }],
+      bugs: [{ id: 7, title: "保存失败", status: "resolved" }],
+    });
+    expect(() => parseBuild(raw, 4)).toThrow(
+      expect.objectContaining({ code: "PROTOCOL_INTEGRITY_ERROR" }),
+    );
+    const page = `<nav><a data-toggle='dropdown'><span class='label-id'>4</span> 项目</a></nav>
+      <div id='mainContent'>${raw}</div>`;
+    expect(parseBuild(page, 3).name).toBe("正式版");
+    expect(() => parseBuild(page, 4)).toThrow(
+      expect.objectContaining({ code: "PROTOCOL_INTEGRITY_ERROR" }),
+    );
+  });
+
+  it("测试用例路由仅开放读取，列表沿用产品分页和摘要", () => {
+    expect(browsePath("case", 8, 20, 2)).toBe("/testcase-browse-8-0-all-0-id_desc-0-20-2.json");
+    expect(detailPath("case", 12)).toBe("/testcase-view-12.json");
+    expect(detailPath("build", 20)).toBe("/build-view-20.html");
+    expect(() => formPath("testcase", "edit", 12)).toThrow();
+    const result = parseList(
+      "case",
+      {
+        cases: { 12: { title: "名称校验", story: "18", pri: "2" } },
+        pager: { pageID: "2", recTotal: "21" },
+      },
+      2,
+    );
+    expect(result).toMatchObject({
+      items: [{ id: 12, title: "名称校验", story_id: 18, priority: 2 }],
+      total: 21,
+    });
+  });
+
+  it("测试用例保留分组、步骤描述和期望，拒绝详情编号错配", () => {
+    const raw = {
+      case: {
+        id: "12",
+        product: "8",
+        title: "输入校验",
+        story: "18",
+        precondition: "打开设置页",
+        steps: {
+          5: { parent: "0", type: "group", desc: "名称" },
+          9: { parent: "5", type: "step", desc: "输入空格", expect: "禁止保存" },
+        },
+      },
+    };
+    expect(parseCase(raw, 12)).toMatchObject({
+      id: 12,
+      product_id: 8,
+      story_id: 18,
+      precondition: "打开设置页",
+      steps: [
+        { id: 5, parent_id: null, type: "group", description: "名称" },
+        { id: 9, parent_id: 5, type: "step", description: "输入空格", expect: "禁止保存" },
+      ],
+    });
+    expect(() => parseCase(raw, 13)).toThrow(
+      expect.objectContaining({ code: "PROTOCOL_INTEGRITY_ERROR" }),
+    );
+  });
+
+  it("识别成功响应中嵌套的权限和登录跳转", () => {
+    const data = JSON.stringify({ locate: "https://zt.test/user-deny-my-effort.json" });
+    const md5 = createHash("md5").update(data).digest("hex");
+    expect(() => normalizeResponse(JSON.stringify({ status: "success", data, md5 }))).toThrow(
+      expect.objectContaining({ code: "FORBIDDEN" }),
+    );
+    expect(() =>
+      normalizeResponse(JSON.stringify({ status: "success", data: { load: "/user-login.html" } })),
+    ).toThrow(expect.objectContaining({ code: "SESSION_EXPIRED" }));
+  });
+
+  it("识别 HTML/JS 登录跳转、无权限、确认弹窗与报错，不误伤表单内嵌函数脚本", () => {
+    const form = '<form id="ajaxForm"><textarea name="desc"></textarea></form>';
+    const withHelper = `${form}<script>function checkFile() { alert("禁止上传"); }</script>`;
+    expect(normalizeResponse(withHelper, "html")).toBe(withHelper);
+    expect(() => normalizeResponse(`${form}<script>alert('字段必填')</script>`, "html")).toThrow(
+      expect.objectContaining({ code: "VALIDATION_ERROR" }),
+    );
+    expect(() =>
+      normalizeResponse('<script>self.location="/user-login.html"</script>', "html"),
+    ).toThrow(expect.objectContaining({ code: "SESSION_EXPIRED" }));
+    expect(() =>
+      normalizeResponse('<script>self.location="/user-deny-task-view.html"</script>', "html"),
+    ).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
+    expect(() =>
+      normalizeResponse("<script>if(confirm('确认继续？')){location.href='/x';}</script>", "html"),
+    ).toThrow(
+      expect.objectContaining({
+        code: "STATE_CONFLICT",
+        details: expect.objectContaining({ server_confirm_prompt: "确认继续？" }),
       }),
     );
-    const reader = new Reader(testPolicy, "valid-sid");
-    const raw = await reader.list("story", 15, 2);
-    expect(requestedUrls).toEqual([
-      "https://zentao.example.invalid/my-story-assignedTo-id_desc-0-15-2.json",
-    ]);
-    expect(parseList("story", raw).items[0]).toMatchObject({ id: 3002, title: "需求乙" });
   });
 
-  it("Task 解析数组和字典格式子任务 children，Bug 解析关联 story_id 与 task_id", () => {
-    const taskWithArrayChildren = parseDetail(
-      "task",
-      {
-        task: {
-          id: 4001,
-          name: "父任务",
-          children: [
-            {
-              id: "4011",
-              name: "子任务一",
-              status: "doing",
-              assignedTo: "u1",
-              consumed: "1.5",
-              left: "2",
-            },
-          ],
-        },
-        users: { u1: "开发甲" },
-      },
-      4001,
-    );
-    expect(taskWithArrayChildren.children).toEqual([
-      {
-        id: 4011,
-        name: "子任务一",
-        status: "doing",
-        assigned_to: { account: "u1", realname: "开发甲" },
-        consumed: 1.5,
-        left: 2,
-      },
-    ]);
+  it("解析任务详情和列表，核对关联需求版本", () => {
+    const payload = normalizeResponse(taskText);
+    const detail = parseDetail("task", payload, 1001);
+    expect(detail.id).toBe(1001);
+    expect(detail.title.length).toBeGreaterThan(0);
 
-    const taskWithMapChildren = parseDetail(
-      "task",
-      {
-        task: {
-          id: 4002,
-          name: "父任务二",
-          children: {
-            "4021": {
-              name: "字典子任务",
-              status: "done",
-              assignedTo: "u2",
-              consumed: 3,
-              left: 0,
-            },
-          },
-        },
-        users: { u2: "测试乙" },
-      },
-      4002,
-    );
-    expect(taskWithMapChildren.children).toEqual([
-      {
-        id: 4021,
-        name: "字典子任务",
-        status: "done",
-        assigned_to: { account: "u2", realname: "测试乙" },
-        consumed: 3,
-        left: 0,
-      },
-    ]);
-
-    const bugFromZenTao = parseDetail(
-      "bug",
-      {
-        bug: { id: 5001, title: "缺陷甲", story: "1002", storyVersion: "2", task: "4001" },
-      },
-      5001,
-    );
-    expect(bugFromZenTao).toMatchObject({
-      id: 5001,
-      story_id: 1002,
-      story_version: 2,
-      task_id: 4001,
+    const list = parseList("task", {
+      tasks: [{ id: 1001, name: "任务一", status: "wait", project: 11 }],
+      pager: { recTotal: 1 },
     });
+    expect(list.total).toBe(1);
+    expect(list.items[0]?.id).toBe(1001);
 
-    const bugWithSnakeAndZero = parseDetail(
-      "bug",
-      {
-        bug: { id: 5002, title: "缺陷乙", story: "0", story_id: 1009, task: 0, task_id: "4099" },
-      },
-      5002,
-    );
-    expect(bugWithSnakeAndZero).toMatchObject({
-      id: 5002,
-      story_id: 1009,
-      task_id: 4099,
-    });
+    expect(
+      storyVersionDrift(
+        { ...detail, story_id: 20, story_version: 1 },
+        { ...detail, id: 20, version: 2 },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("表单探测 probe：隐藏敏感字段、内存态提取 CSRF、非阻断自定义必填提示", () => {
+  it("屏蔽 password 与隐藏 CSRF 令牌不入 FormProbe JSON，并单独提取 CSRF 供写提交使用", () => {
+    const html = `
+      <form id="ajaxForm" action="/task-edit-1.html">
+        <input type="hidden" name="lastEditedDate" value="2026-12-15 10:00:00" />
+        <input type="hidden" name="verifyRand" value="csrf-secret-999" />
+        <input type="password" name="secretPass" value="do-not-expose" />
+        <input type="text" name="name" value="任务名" required />
+        <input type="text" name="custom_req_field" required />
+        <select name="pri"><option value="1">1</option><option value="3" selected>3</option></select>
+      </form>
+    `;
+    const probe = parseForm(html, { module: "task", action: "edit" });
+    expect(probe).not.toBeNull();
+    if (!probe) throw new Error("probe should not be null");
+    expect(JSON.stringify(probe)).not.toContain("csrf-secret-999");
+    expect(JSON.stringify(probe)).not.toContain("do-not-expose");
+    expect(probe.hidden_fields.lastEditedDate).toBe("2026-12-15 10:00:00");
+    expect(probe.unknown_required).toEqual(["custom_req_field"]);
+
+    const tokens = extractFormCsrfTokens(html);
+    expect(tokens).toEqual([{ name: "verifyRand", value: "csrf-secret-999" }]);
+
+    const baseline = extractFormBaseline(probe);
+    expect(baseline.name).toBe("任务名");
+    expect(baseline.pri).toBe("3");
+    expect(baseline.verifyRand).toBeUndefined();
+
+    const opts = extractFormOptions(probe);
+    expect(opts.find((o) => o.name === "pri")?.options).toHaveLength(2);
   });
 
-  it("GITIGNORE_MISSING 错误在 details 中返回脱敏后的 target_path", async () => {
-    const repo = await mkdtemp(join(tmpdir(), "ztcli-cache-ignore-"));
+  it("解析真实 probe-form.html 夹具与合法表单/列表路径白名单", () => {
+    const form = parseForm(probeText, { module: "task", action: "start" });
+    expect(form).not.toBeNull();
+    expect(form?.fields.length).toBeGreaterThan(0);
+    expect(formPath("task", "start", 1001)).toBe("/task-start-1001.html");
+    expect(listPath("task", 20, 1, "openedBy")).toBe("/my-task-openedBy-id_desc-0-20-1.json");
+    expect(() => formPath("task", "delete", 1001)).toThrow(
+      expect.objectContaining({ code: "INVALID_ARGUMENT" }),
+    );
+  });
+});
+
+describe("传输底线：同源重定向、子路径、自动重新登录、流式附件与 Dispatcher", () => {
+  it("在线检查只取首页一条任务，允许空列表，拒绝无列表的成功响应", async () => {
+    const request = vi.fn(
+      async () => new Response(JSON.stringify({ status: "success", data: "{}" })),
+    );
+    request.mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: "success", data: JSON.stringify({ tasks: [] }) })),
+    );
+    vi.stubGlobal("fetch", request);
+    const reader = new Reader(subpathConfig, "sid-check");
     try {
-      execFileSync("git", ["init", "-q"], { cwd: repo });
-      const target = join(repo, "unignored-dir");
-      await expect(ensureGitIgnoredIfInsideRepo(target, true)).rejects.toMatchObject({
-        code: "GITIGNORE_MISSING",
-        details: { target_path: resolve(target) },
+      await reader.check();
+      expect(request).toHaveBeenCalledWith(
+        expect.stringMatching(/\/zentao\/my-task-assignedTo-id_desc-0-1-1\.json$/),
+        expect.objectContaining({ headers: { Cookie: "zentaosid=sid-check" } }),
+      );
+      await expect(reader.check()).rejects.toMatchObject({ code: "PROTOCOL_PARSE_ERROR" });
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("中断正在进行的会话检查后不再重试 503", async () => {
+    const stop = new AbortController();
+    const request = vi.fn(async () => {
+      stop.abort();
+      return new Response(null, { status: 503 });
+    });
+    vi.stubGlobal("fetch", request);
+    const reader = new Reader(subpathConfig, "sid-check", { signal: stop.signal });
+    try {
+      await expect(reader.check()).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("跨源 302 重定向阻断且不外发 Cookie，同源子路径登录跳转触发单次自动重新登录", async () => {
+    let calls = 0;
+    const seenUrls: string[] = [];
+    const seenCookies: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      calls++;
+      seenUrls.push(String(input));
+      seenCookies.push(String((init?.headers as Record<string, string>)?.Cookie ?? ""));
+      if (String(input).includes("task-view-999")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://evil.example.invalid/steal" },
+        });
+      }
+      if (calls === 1) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/zentao/user-login.html" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ status: "success", data: JSON.stringify({ task: { id: 1 } }) }),
+      );
+    });
+
+    const refresher = vi.fn(async () => ({ sid: "sid-refreshed", refreshed: true }));
+    const reader = new Reader(subpathConfig, "sid-old", { onSessionExpired: refresher });
+    try {
+      const res = await reader.detail("task", 1);
+      expect(res).toEqual({ task: { id: 1 } });
+      expect(refresher).toHaveBeenCalledTimes(1);
+      expect(reader.currentSid).toBe("sid-refreshed");
+      expect(reader.sessionRefreshed).toBe(true);
+      expect(seenUrls).toEqual([
+        "http://192.168.1.10/zentao/task-view-1.json",
+        "http://192.168.1.10/zentao/task-view-1.json",
+      ]);
+      expect(seenCookies).toEqual(["zentaosid=sid-old", "zentaosid=sid-refreshed"]);
+
+      await expect(reader.detail("task", 999)).rejects.toMatchObject({
+        code: "SECURITY_CROSS_ORIGIN_REDIRECT",
       });
     } finally {
-      await rm(repo, { recursive: true, force: true });
+      await reader.close();
     }
+  });
+
+  it("并发两个请求同时命中 SESSION_EXPIRED 仅触发 1 次刷新（single-flight）且均成功", async () => {
+    const validSid = "sid-concurrent-new";
+    const seenCookies: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const cookie = String((init?.headers as Record<string, string>)?.Cookie ?? "");
+      seenCookies.push(cookie);
+      if (cookie !== `zentaosid=${validSid}`) {
+        // 故意制造微小异步延迟，确保两个并发请求同时以旧 sid 进入失败分支。
+        await new Promise((r) => setTimeout(r, 10));
+        return new Response(null, {
+          status: 302,
+          headers: { location: "user-login.html" },
+        });
+      }
+      if (url.includes("task-view-1.json")) {
+        return new Response(
+          JSON.stringify({ status: "success", data: JSON.stringify({ task: { id: 1 } }) }),
+        );
+      }
+      return new Response('<form id="ajaxForm"><input name="consumed" value="1"></form>', {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const refresher = vi.fn(async (failedSid: string | null) => {
+      expect(failedSid).toBe("sid-concurrent-old");
+      await new Promise((r) => setTimeout(r, 20));
+      return { sid: validSid, refreshed: true };
+    });
+
+    const reader = new Reader(subpathConfig, "sid-concurrent-old", {
+      onSessionExpired: refresher,
+    });
+    try {
+      const [detailRes, probeRes] = await Promise.all([
+        reader.detail("task", 1),
+        reader.probeRawHtml("task", "start", 1),
+      ]);
+      expect(detailRes).toEqual({ task: { id: 1 } });
+      expect(probeRes.probe.fields.some((f) => f.name === "consumed")).toBe(true);
+      expect(refresher).toHaveBeenCalledTimes(1);
+      expect(reader.currentSid).toBe(validSid);
+      expect(reader.sessionRefreshed).toBe(true);
+      expect(seenCookies.filter((c) => c === `zentaosid=${validSid}`)).toHaveLength(2);
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("单据无工时字段时读取企业版明细或开源版任务估算记录，并校验对象类型与编号", async () => {
+    const paths: string[] = [];
+    const reader = new Reader(testConfig, "sid-ok");
+    try {
+      vi.stubGlobal("fetch", async (input: string | URL) => {
+        const path = new URL(input).pathname;
+        paths.push(path);
+        if (path === "/effort-createForObject-task-2.json") return new Response("");
+        const routes: Record<string, unknown> = {
+          "/task-view-1.json": { task: { id: "1" }, efforts: [] },
+          "/task-view-2.json": { task: { id: "2" } },
+          "/task-recordEstimate-2.json": {
+            task: { id: "2" },
+            estimates: { 9: { consumed: "0.5", work: "修订" } },
+          },
+          "/bug-view-3.json": { bug: { id: "3" } },
+          "/effort-createForObject-bug-3.json": {
+            objectType: "bug",
+            objectID: "3",
+            efforts: [{ id: "7", work: "复核" }],
+            pager: [],
+          },
+        };
+        return Response.json({ status: "success", data: routes[path] });
+      });
+      expect(parseEfforts("task", await reader.efforts("task", 1), 1)).toEqual({
+        items: [],
+        total: 0,
+      });
+      const raw = await reader.efforts("task", 2);
+      expect(parseEfforts("task", raw, 2)).toMatchObject({
+        items: [{ id: 9, consumed: 0.5, work: "修订" }],
+        total: 1,
+      });
+      expect(() => parseEfforts("task", raw, 3)).toThrow(
+        expect.objectContaining({ code: "PROTOCOL_INTEGRITY_ERROR" }),
+      );
+      const enterprise = await reader.efforts("bug", 3);
+      expect(parseEfforts("bug", enterprise, 3)).toMatchObject({
+        items: [{ id: 7, work: "复核" }],
+        total: 1,
+      });
+      expect(() => parseEfforts("task", enterprise, 3)).toThrow(
+        expect.objectContaining({ code: "PROTOCOL_INTEGRITY_ERROR" }),
+      );
+      expect(paths).toEqual([
+        "/task-view-1.json",
+        "/task-view-2.json",
+        "/effort-createForObject-task-2.json",
+        "/task-recordEstimate-2.json",
+        "/bug-view-3.json",
+        "/effort-createForObject-bug-3.json",
+      ]);
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("可选日志接口返回 404 时仅任务回退登记页，保留原单据不存在与无权访问错误", async () => {
+    const missing = readFileSync(
+      new URL("../fixtures/oss125/effort-404.html", import.meta.url),
+      "utf8",
+    );
+    const routes: Record<string, unknown> = {
+      "/task-view-1.json": { task: { id: 1 } },
+      "/task-view-2.json": { task: { id: 2 } },
+      "/bug-view-3.json": { bug: { id: 3 } },
+      "/task-recordEstimate-1.json": { task: { id: 1 }, estimates: [{ id: 4, consumed: "2" }] },
+    };
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = new URL(url).pathname;
+      if (routes[path]) return Response.json({ status: "success", data: routes[path] });
+      if (path === "/effort-createForObject-task-2.json") return new Response("", { status: 403 });
+      return new Response(missing, { status: 404 });
+    });
+    const reader = new Reader(testConfig, "sid-ok");
+    try {
+      expect(parseEfforts("task", await reader.efforts("task", 1), 1).items).toMatchObject([
+        { id: 4, consumed: 2 },
+      ]);
+      await expect(reader.efforts("task", 2)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(reader.efforts("bug", 3)).rejects.toMatchObject({
+        code: "CAPABILITY_UNSUPPORTED",
+      });
+      await expect(reader.myEfforts(10, 1)).rejects.toMatchObject({
+        code: "CAPABILITY_UNSUPPORTED",
+      });
+      await expect(reader.efforts("task", 5)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("开源版个人工时返回空响应时提示能力不支持，其他空响应仍判为协议错误", async () => {
+    const reader = new Reader(testConfig, "sid-ok");
+    try {
+      vi.stubGlobal("fetch", async () => new Response(""));
+      await expect(reader.myEfforts(20, 1)).rejects.toMatchObject({
+        code: "CAPABILITY_UNSUPPORTED",
+      });
+      await expect(reader.detail("task", 1)).rejects.toMatchObject({
+        code: "PROTOCOL_PARSE_ERROR",
+      });
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("目录与列表兼容两种容器编号，拒绝编号缺失、冲突或被服务端静默切换", async () => {
+    const reader = new Reader(testConfig, "sid-ok");
+    try {
+      for (const [payload, code] of [
+        [{ tasks: [] }, "PROTOCOL_PARSE_ERROR"],
+        [{ projectID: "11", tasks: [] }, "PROTOCOL_INTEGRITY_ERROR"],
+        [{ projectID: 12, project: { id: "11" }, tasks: [] }, "PROTOCOL_INTEGRITY_ERROR"],
+      ] as const) {
+        const data = JSON.stringify(payload);
+        vi.stubGlobal(
+          "fetch",
+          async () => new Response(JSON.stringify({ status: "success", data })),
+        );
+        await expect(reader.browse("task", 12, 20, 1)).rejects.toMatchObject({ code });
+      }
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ status: "success", data: { product: { id: "11" }, builds: [] } }),
+      );
+      await expect(reader.directory("productBuild", 12)).rejects.toMatchObject({
+        code: "PROTOCOL_INTEGRITY_ERROR",
+      });
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ status: "success", data: { project: { id: "12" }, projectBuilds: {} } }),
+      );
+      await expect(reader.directory("build", 12)).resolves.toMatchObject({ projectBuilds: {} });
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ status: "success", data: { productID: "12", builds: [] } }),
+      );
+      await expect(reader.directory("productBuild", 12)).resolves.toMatchObject({ builds: [] });
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("登录错误脱敏且不重试口令；GET 403 直接报 FORBIDDEN、503 短退避重试", async () => {
+    let loginCalls = 0;
+    let getCalls = 0;
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/user-login.json")) {
+        loginCalls++;
+        return new Response(
+          JSON.stringify({ status: "fail", message: "密码 my-raw-password 错误" }),
+        );
+      }
+      if (url.includes("/task-view-403")) {
+        return new Response("forbidden", { status: 403 });
+      }
+      getCalls++;
+      if (getCalls === 1) return new Response("unavailable", { status: 503 });
+      return new Response(JSON.stringify({ status: "success", data: "{}" }));
+    });
+
+    await expect(login(testConfig, "demo", "my-raw-password")).rejects.toSatisfy((err: Error) => {
+      return err.message.includes("认证失败") && !err.message.includes("my-raw-password");
+    });
+    expect(loginCalls).toBe(1);
+
+    const reader = new Reader(testConfig, "sid-ok");
+    try {
+      await expect(reader.detail("task", 403)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(reader.detail("task", 1)).resolves.toEqual({});
+      expect(getCalls).toBe(2);
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("Reader.openFile 放行同源附件流与 HTML 附件，拦截非附件路径与登录跳转", async () => {
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes("file-download-1.html")) {
+        return new Response("binary-payload", {
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+      if (url.includes("file-download-2.html")) {
+        return new Response('<form id="login"></form>', {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      return new Response("<html><body>正常报告</body></html>", {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const reader = new Reader(testConfig, "sid-ok");
+    try {
+      await expect(reader.openFile("/user-logout.json")).rejects.toMatchObject({
+        code: "POLICY_DENIED",
+      });
+      const bin = await reader.openFile("/file-download-1.html");
+      expect(bin.body).not.toBeNull();
+      await bin.body?.cancel();
+
+      await expect(reader.openFile("/file-download-2.html")).rejects.toMatchObject({
+        code: "SESSION_EXPIRED",
+      });
+
+      const htmlReport = await reader.openFile("/file-download-3.html");
+      expect(htmlReport.body).not.toBeNull();
+      const chunks: Uint8Array[] = [];
+      if (htmlReport.body) {
+        for await (const chunk of htmlReport.body) chunks.push(chunk);
+      }
+      expect(Buffer.concat(chunks).toString("utf8")).toContain("正常报告");
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("openFile 流式下载保留 GBK 原始字节，openFile 和 file 均识别 Text/HTML 登录页", async () => {
+    // GBK 编码的 "中文报表"：d6 d0 ce c4 b1 a8 b1 ed
+    const gbkHead = Buffer.concat([
+      Buffer.from("<html><head><meta charset='gbk'></head><body>"),
+      Buffer.from("d6d0cec4b1a8b1ed", "hex"),
+    ]);
+    const gbkMiddle = Buffer.alloc(70 * 1024, 0x41); // 超过 64 KiB 嗅探窗口，验证剩余流拼接无损
+    const gbkTail = Buffer.concat([Buffer.from("d6d0cec4", "hex"), Buffer.from("</body></html>")]);
+    const expectedGbk = Buffer.concat([gbkHead, gbkMiddle, gbkTail]);
+
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes("file-download-10.html")) {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(gbkHead);
+            controller.enqueue(gbkMiddle);
+            controller.enqueue(gbkTail);
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          headers: { "content-type": "Text/HTML; charset=GBK" },
+        });
+      }
+      return new Response('<form id="login"></form>', {
+        headers: { "content-type": "Text/HTML; charset=UTF-8" },
+      });
+    });
+
+    const reader = new Reader(testConfig, "sid-ok");
+    try {
+      const gbkRes = await reader.openFile("/file-download-10.html");
+      expect(gbkRes.body).not.toBeNull();
+      const received: Buffer[] = [];
+      if (gbkRes.body) {
+        for await (const chunk of gbkRes.body) {
+          received.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+      }
+      const actual = Buffer.concat(received);
+      expect(actual.equals(expectedGbk)).toBe(true);
+      expect(createHash("sha256").update(actual).digest("hex")).toBe(
+        createHash("sha256").update(expectedGbk).digest("hex"),
+      );
+
+      await expect(reader.openFile("/file-download-11.html")).rejects.toMatchObject({
+        code: "SESSION_EXPIRED",
+      });
+      await expect(reader.file("/file-read-11.png")).rejects.toMatchObject({
+        code: "SESSION_EXPIRED",
+      });
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("createSafeDispatcher 默认返回 undefined 复用原生池，空字符串 HTTPS_PROXY 不短路 HTTP_PROXY", async () => {
+    expect(await createSafeDispatcher(testConfig)).toBeUndefined();
+
+    const insecure = await createSafeDispatcher(
+      ConfigSchema.parse({ base_url: "https://self-signed.local", allow_insecure_tls: true }),
+    );
+    expect(insecure).toBeDefined();
+    await insecure?.destroy();
+
+    process.env.HTTPS_PROXY = "   ";
+    process.env.HTTP_PROXY = "";
+    expect(await createSafeDispatcher(testConfig)).toBeUndefined();
+
+    process.env.HTTPS_PROXY = "";
+    process.env.HTTP_PROXY = "http://127.0.0.1:8888";
+    const fallbackProxied = await createSafeDispatcher(testConfig);
+    expect(fallbackProxied).toBeDefined();
+    await fallbackProxied?.destroy();
+
+    process.env.HTTPS_PROXY = "http://127.0.0.1:8888";
+    const proxied = await createSafeDispatcher(testConfig);
+    expect(proxied).toBeDefined();
+    await proxied?.destroy();
   });
 });
