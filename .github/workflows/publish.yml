@@ -1,0 +1,73 @@
+name: 发布到 npm
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 检查、测试与打包
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.18.0"
+      - name: 核对包名与版本标签
+        run: |
+          test "$(node -p "require('./apps/ztcli/package.json').name")" = '@mrhegit/ztcli'
+          test "$(node -p "require('./apps/ztcli/package.json').version")" = "${GITHUB_REF_NAME#v}"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec biome check .
+      - run: pnpm -r exec tsc --noEmit
+      - run: pnpm test
+      - name: 打包并在工作区外试装
+        run: |
+          pnpm --dir apps/ztcli pack --out "$GITHUB_WORKSPACE/ztcli.tgz"
+          cd "$RUNNER_TEMP"
+          npm install --prefix ./smoke --ignore-scripts --no-audit --no-fund "$GITHUB_WORKSPACE/ztcli.tgz"
+          test "v$(./smoke/node_modules/.bin/ztcli --version)" = "$GITHUB_REF_NAME"
+          ./smoke/node_modules/.bin/ztcli --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: ztcli.tgz
+          if-no-files-found: error
+
+  publish:
+    name: 发布已验证的安装包
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.18.0"
+          registry-url: https://registry.npmjs.org/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+      # npm 只允许为已有包绑定可信发布者。首版暂存并经人工审批后，后续版本使用 OIDC。
+      - name: 暂存首版，等待 npm 网页审批
+        if: github.ref_name == 'v1.0.0'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN" || { echo "::error::缺少首发所需的 NPM_TOKEN"; exit 1; }
+          npm stage publish ./ztcli.tgz --access public --tag latest
+      - name: 通过 npm 可信发布者发布
+        if: github.ref_name != 'v1.0.0'
+        run: npm publish ./ztcli.tgz --access public --tag latest
