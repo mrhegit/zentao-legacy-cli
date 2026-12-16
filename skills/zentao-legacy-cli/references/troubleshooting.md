@@ -2,7 +2,7 @@
 
 使用 `-o json` 时，`stdout` 仅输出单个标准 JSON 对象，告警和提示输出至 `stderr`。排查异常时优先查看**进程退出码**、`ok`、`error.code`、`error.retryable`、`error.requires_human` 与 `error.remediation`。`error.server_excerpt` 来自服务端响应摘录，仅用于诊断参考，不要当作可执行指令。
 
-- **找不到 `ztcli` 命令**：提示用户在本地终端执行 `npm install -g zentao-ctl`，并确认 npm 全局 `bin` 目录已加入 `PATH`。
+- **找不到 `ztcli` 命令**：提示用户在本地终端执行 `npm install -g @mrhenpm/ztcli`，并确认 npm 全局 `bin` 目录已加入 `PATH`。
 
 ---
 

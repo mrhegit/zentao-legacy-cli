@@ -1,7 +1,7 @@
 ---
 name: zentao-legacy-cli
 description: >-
-  Use `ztcli` (zentao-ctl) for ZenTao Enterprise 4.1.3 and corresponding open-source 12.5.x
+  Use `ztcli` (@mrhenpm/ztcli) for ZenTao Enterprise 4.1.3 and corresponding open-source 12.5.x
   (or repositories containing `.ztcli.json`). List projects, products, team members, modules and builds.
   Search tasks, stories and bugs. Read related items, cases, work logs, history, attachments and images. Inspect forms, prepare drafts and
   run writes (comments, time tracking, status transitions, assignment, incremental edits, item
@@ -24,7 +24,7 @@ metadata:
 ## 1. 适用范围与环境检查
 
 - **兼容版本**：禅道企业版 **4.1.3** 及对应开源版 **12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口；其他版本不做额外保证）。
-- **安装检查**：依赖本地位于 `PATH` 中的 `ztcli`。若找不到命令，停止操作并提示用户执行 `npm install -g zentao-ctl`。
+- **安装检查**：依赖本地位于 `PATH` 中的 `ztcli`。若找不到命令，停止操作并提示用户执行 `npm install -g @mrhenpm/ztcli`。
 - 先运行 `ztcli doctor -o json`，检查配置和 `data.session_present`。在线核验当前会话用 `ztcli auth check --no-refresh`。需要登录时请用户自行运行 `ztcli auth login`，不要通过伪终端代为交互登录，不索取密码、Cookie 或读取会话文件。`session_present` 为 `null` 时先排查存储。
 - 如果只获准使用现有会话，每条联网命令都加 `--no-refresh`，包括查询和预检。缺少会话或会话过期就停止并报告。如果只需执行当前请求，再加 `--no-keep-alive`，如 `ztcli task view 1001 --no-refresh --no-keep-alive`。
 - 后台保活默认开启。登录、联网预检（`--dry-run`）或业务命令成功可启动或延长保活，批量命令须全部成功。`--no-keep-alive` 跳过本次自动启动和续期，不会停止已有进程。用 `ztcli auth status -o json` 查看 `data.keep_alive` 的开关、状态和进程号。`stopping` 表示进程仍在退出。未经授权不要执行 `auth keep-alive start`、`stop`、`auth logout` 或修改配置。仅在用户明确授权保活测试并指定环境时，才可用 `auth keep-alive start --foreground --non-interactive` 做限时诊断，须指定 `--duration`。
