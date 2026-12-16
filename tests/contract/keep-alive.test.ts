@@ -555,6 +555,14 @@ describe("CLI 后台保活", () => {
   it("会话文件暂不可读时保留同站点账号的保活进程信息", async () => {
     await command("auth", "keep-alive", "start");
     const { pid } = await waitForState("running");
+    // 显式启动会立即读取会话，等首轮检查完成后再模拟状态查询时的读取失败。
+    await vi.waitFor(
+      async () => {
+        const state = JSON.parse(await readFile(stateFile, "utf8")) as KeepAliveState;
+        expect(state.ticks_ok).toBe(1);
+      },
+      { timeout: 5_000 },
+    );
     const file = join(settings, "session.json");
     const saved = await readFile(file, "utf8");
     try {
