@@ -124,7 +124,7 @@ ztcli bug edit 2001 --steps-file ./notes/repro.md --upload-images --dry-run -o j
 ztcli config set base_url http://192.168.1.10/zentao
 ztcli config set default_output json
 ztcli config set allow_write true
-ztcli config set allowed_products 8,9      # 用 all 或 [] 取消该项限制
+ztcli config set allowed_products "8,9"    # 用 all 或 [] 取消该项限制
 ztcli config set allowed_projects 11       # 用 all 或 [] 取消该项限制
 ztcli config set allow_insecure_tls false  # 内网自签名证书时设为 true
 ```

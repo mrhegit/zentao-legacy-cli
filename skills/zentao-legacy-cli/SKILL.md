@@ -14,8 +14,8 @@ description: >-
   新建任务/缺陷/需求、需求变更与评审、拆分子任务、指派/确认/解决/关闭/重新激活、增量编辑字段、
   上传附件和正文图片，按当前 Git 分支查单及整理工作记录。
 metadata:
-  skill_version: "1.0.1"
-  min_cli_version: "1.0.0"
+  skill_version: "1.0.2"
+  min_cli_version: "1.0.2"
   target_zentao: "biz-4.1.3"
 ---
 
@@ -25,10 +25,10 @@ metadata:
 
 - **兼容版本**：禅道企业版 **4.1.3** 及对应开源版 **12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口；其他版本不做额外保证）。
 - **安装检查**：依赖本地位于 `PATH` 中的 `ztcli`。若找不到命令，停止操作并提示用户执行 `npm install -g @mrhenpm/ztcli`。
-- 先运行 `ztcli doctor -o json`，检查配置和 `data.session_present`。在线核验当前会话用 `ztcli auth check --no-refresh`。需要登录时请用户自行运行 `ztcli auth login`，不要通过伪终端代为交互登录，不索取密码、Cookie 或读取会话文件。`session_present` 为 `null` 时先排查存储。
+- 先运行 `ztcli doctor -o json`，检查配置、仓库覆盖项和 `data.session_present`；需要同时在线核验会话与站点能力时运行 `ztcli doctor --online -o json` 或 `ztcli auth check --no-refresh`。需要登录时请用户自行运行 `ztcli auth login`，不要通过伪终端代为交互登录，不索取密码、Cookie 或读取会话文件。`session_present` 为 `null` 时先排查存储。
 - 如果只获准使用现有会话，每条联网命令都加 `--no-refresh`，包括查询和预检。缺少会话或会话过期就停止并报告。如果只需执行当前请求，再加 `--no-keep-alive`，如 `ztcli task view 1001 --no-refresh --no-keep-alive`。
-- 后台保活默认开启。登录、联网预检（`--dry-run`）或业务命令成功可启动或延长保活，批量命令须全部成功。`--no-keep-alive` 跳过本次自动启动和续期，不会停止已有进程。用 `ztcli auth status -o json` 查看 `data.keep_alive` 的开关、状态和进程号。`stopping` 表示进程仍在退出。未经授权不要执行 `auth keep-alive start`、`stop`、`auth logout` 或修改配置。仅在用户明确授权保活测试并指定环境时，才可用 `auth keep-alive start --foreground --non-interactive` 做限时诊断，须指定 `--duration`。
-- **禅道链接解析**：收到禅道网页链接（如 `/bug-view-2001.html`、`/task-view-1001.html`、`/story-view-3001.html` 或 `?m=bug&f=view&bugID=2001`）时，提取实体类型与正整数单号，再调用 `ztcli` 查询当前已配置站点。
+- 后台保活默认开启。在交互终端中，登录、联网预检（`--dry-run`）或业务命令成功可自动启动或延长保活（批量命令须全部成功）；在非交互（非 TTY / AI Agent 宿主）环境下，若当前没有运行中的保活进程，业务命令不会自动派生新进程，用户在独立终端运行 `ztcli auth keep-alive start` 后，后续非 TTY 调用可跨调用自动续期。`--no-keep-alive` 跳过本次自动启动和续期，不会停止已有进程。用 `ztcli auth status -o json` 查看 `data.keep_alive` 的开关、状态和进程号，`stopping` 表示进程仍在退出，`stop_reason: "start_terminated"` 表示启动阶段被宿主环境回收。未经授权不要执行 `auth keep-alive start`、`stop`、`auth logout` 或修改配置。仅在用户明确授权保活测试并指定环境时，才可用 `auth keep-alive start --foreground --non-interactive` 做限时诊断，须指定 `--duration`。
+- **禅道链接直查**：收到禅道详情链接（支持标准路径 `/bug-view-2001.html`、`/task-view-1001.json`、`/story-view-3001.html`，含子路径部署地址，以及传统查询参数 `?m=bug&f=view&bugID=2001`）时，可直接运行 `ztcli view "<url>"` 或 `ztcli task|bug|story view "<url>"`。CLI 会严格校验链接的源站与子路径必须匹配当前配置的 `base_url`，不匹配时返回 `POLICY_DENIED`。
 
 ## 2. 只读查询、表单探测与草稿
 
@@ -37,7 +37,7 @@ metadata:
   - 用 `ztcli product list --keyword 交易 --all` 或 `ztcli project list --status doing --all` 查编号，用 `ztcli user list --project 11 --keyword 张` 查成员。
   - 项目任务用 `ztcli task list --project 11`，产品缺陷和需求分别用 `ztcli bug list --product 8` 和 `ztcli story list --product 8`。
   - 查询指派给我的任务用 `ztcli my tasks -o json`。按单据类型和角色筛选的示例见[查询说明](references/read-workflow.md)。
-  - 只需主要字段时用 `ztcli task view 1001 1002 --brief`。按需读取用 `ztcli bug view 2001 --fields id,title,steps`。
+  - 只需主要字段时用 `ztcli task view 1001 1002 --brief`。按需读取用 `ztcli bug view 2001 --fields "id,title,steps"`。直接通过详情链接查询用 `ztcli view "<url>" --full -o md`。
   - 用 `ztcli story view 3001 --related` 查看一层关联摘要。根据返回编号继续用 `ztcli case view 41` 核对测试步骤。用 `ztcli build list --product 8` 和 `ztcli build view 12` 查版本及其关联单据。`case view` 和 `build view` 每次只接受一个编号。
   - 统计近期更新的任务时用 `ztcli task list --project 11 --date-field edited --since 2026-12-01 --all`。个人日志用 `ztcli effort list --since 2026-12-01 --all`，指定任务用 `ztcli effort list --task 1001`。
   - 查看详情并下载同源图片：`ztcli task view 1001 --full --images -o md`、`ztcli bug view 2001 --full --images -o md`、`ztcli story view 3001 --images -o md`

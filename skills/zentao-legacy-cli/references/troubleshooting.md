@@ -35,28 +35,28 @@
 - `--upload-images` 需要 Markdown 正文文件。若校验失败，检查相对路径、扩展名与图片实际格式。若错误详情中的 `orphan_images_possible` 为真，核查 `uploaded_images` 和已保存的正文，避免重复上传。
 - 查看版本时比较 `story_total`、`bug_total` 与返回列表长度。若页面只显示部分单据，生成发布说明前应核对其他页。
 
-| `error.code`                     | 退出码 | 常见原因与处理建议                                                                                                                                                                                                           |
-| -------------------------------- | -----: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `INTERNAL_ERROR`                 |    `1` | 未预期的本地运行时异常 → 检查 Node.js 版本（`>= 22.12.0`）与安装完整性                                                                                                                                                       |
-| `PROTOCOL_INTEGRITY_ERROR`       |    `1` | 双层 JSON 响应的 MD5 摘要校验不匹配或响应实体编号不一致 → 检查网络代理与服务端响应                                                                                                                                           |
-| `PROTOCOL_PARSE_ERROR`           |    `1` | 表单结构未识别或响应解析失败 → 核对目标禅道版本（企业版 4.1.3 / 开源版 12.5.x），先用 `ztcli probe` 检查表单结构                                                                                                             |
-| `INVALID_ARGUMENT`               |    `2` | 参数冲突、格式无效、未知选项或单号非法 → 查看对应子命令 `--help` 修正参数                                                                                                                                                    |
-| `EMPTY_INPUT`                    |    `2` | 必填文本、密码或 `--stdin` 输入为空 → 补充有效内容后重试                                                                                                                                                                     |
-| `VALIDATION_ERROR`               |    `2` | 业务参数校验未通过（如 `deadline < est_started`、非白名单编辑字段、`javascript:`/`data:` 链接等）→ 按提示修正或改用 `draft`                                                                                                  |
-| `SKILL_TARGET_EXISTS`            |    `2` | `ztcli skill export` 目标目录非空 → 确认覆盖同名文件时追加 `--force`                                                                                                                                                         |
-| `CAPABILITY_UNSUPPORTED`         |    `2` | 当前禅道版本或实例不支持该接口 → 按第 3 节对照表切换工时命令，或改用 `ztcli draft` 走网页提交                                                                                                                                |
-| `AUTH_REQUIRED`                  |    `3` | 未找到本地会话、非交互环境未传 `--password-stdin`，或自动重新登录被拒 → 请用户自行运行 `ztcli auth login`                                                                                                                    |
-| `SESSION_EXPIRED`                |    `3` | 服务端要求重新登录。先区分浏览器与 CLI 会话，再检查 `auth status` 的存储方式和自动重新登录设置。仅获授权复用现有会话时，停止请求并报告失效                                                                                   |
-| `CONFIG_INVALID`                 |    `4` | `~/.config/ztcli/config.json` 缺失、JSON 格式损坏、字段无效，或仓库 `.ztcli.json` 无效 → 运行 `ztcli auth login` 或检查文件                                                                                                  |
-| `POLICY_DENIED`                  |    `4` | `allow_write: false`、目标超出 `allowed_products`/`allowed_projects`、修改受保护编辑字段，或触碰本地敏感路径（如 `~/.ssh`、`.env`、`*.key`、`.git/`、`~/.config/ztcli`）→ 核对配置或文件路径                                 |
-| `SECURITY_CROSS_ORIGIN_REDIRECT` |    `4` | 服务端返回指向其他源站的 HTTP 重定向，已中止以防泄露 `zentaosid` Cookie → 核对 `base_url` 与反向代理配置                                                                                                                     |
-| `FORBIDDEN`                      |    `4` | 当前禅道账号无权访问或修改目标资源（HTTP 403 或跳转 `/user-deny`）→ 核对禅道服务端项目/产品权限                                                                                                                              |
-| `NOT_FOUND`                      |    `5` | 单号不存在或内置 `skill.manifest.json` 缺失 → 核对单号或安装完整发布包                                                                                                                                                       |
-| `STATE_CONFLICT`                 |    `6` | 前置状态不满足（如对非 `wait` 任务执行 `start`、重复确认缺陷、操作父任务/多人任务、草稿需求执行 `revert`），或服务端返回需人工确认的 JS `confirm(...)`（见 `error.details.server_confirm_prompt`）→ 只读核对状态或到网页处理 |
-| `NETWORK_ERROR`                  |    `7` | DNS 解析失败、连接超时、TLS 证书校验失败或连接中断 → 检查网络、代理或 TLS 配置（见第 4 节）                                                                                                                                  |
-| `RATE_LIMITED`                   |    `7` | 服务端返回 HTTP 429 或等待跨进程会话锁超时 → 稍候再试                                                                                                                                                                        |
-| `SERVER_ERROR`                   |    `7` | 禅道服务端返回 HTTP 5xx 错误 → 只读查询可稍候重试；写操作先只读核对结果                                                                                                                                                      |
-| `WRITE_RESULT_UNKNOWN`           |    `8` | 非幂等写 `POST` 超时（普通表单 15 秒，附件上传 120 秒）、断连或响应体超限（20 MiB）→ **严禁重试**，先通过 `ztcli` 只读查询确认服务端实际状态                                                                                 |
+| `error.code`                     | 退出码 | 常见原因与处理建议                                                                                                                                                                                                                                     |
+| -------------------------------- | -----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `INTERNAL_ERROR`                 |    `1` | 未预期的本地运行时异常 → 检查 Node.js 版本（`>= 22.12.0`）与安装完整性                                                                                                                                                                                 |
+| `PROTOCOL_INTEGRITY_ERROR`       |    `1` | 双层 JSON 响应的 MD5 摘要校验不匹配或响应实体编号不一致 → 检查网络代理与服务端响应                                                                                                                                                                     |
+| `PROTOCOL_PARSE_ERROR`           |    `1` | 表单结构未识别或响应解析失败 → 核对目标禅道版本（企业版 4.1.3 / 开源版 12.5.x），先用 `ztcli probe` 检查表单结构                                                                                                                                       |
+| `INVALID_ARGUMENT`               |    `2` | 参数冲突、格式无效、未知选项或单号非法 → 查看对应子命令 `--help` 修正参数                                                                                                                                                                              |
+| `EMPTY_INPUT`                    |    `2` | 必填文本、密码或 `--stdin` 输入为空 → 补充有效内容后重试                                                                                                                                                                                               |
+| `VALIDATION_ERROR`               |    `2` | 业务参数校验未通过（如 `deadline < est_started`、非白名单编辑字段、`javascript:`/`data:` 链接等）→ 按提示修正或改用 `draft`                                                                                                                            |
+| `SKILL_TARGET_EXISTS`            |    `2` | `ztcli skill export` 目标目录非空 → 确认覆盖同名文件时追加 `--force`                                                                                                                                                                                   |
+| `CAPABILITY_UNSUPPORTED`         |    `2` | 当前禅道版本或实例不支持该接口 → 按第 3 节对照表切换工时命令，或改用 `ztcli draft` 走网页提交                                                                                                                                                          |
+| `AUTH_REQUIRED`                  |    `3` | 未找到本地会话、非交互环境未传 `--password-stdin`，或自动重新登录被拒 → 请用户自行运行 `ztcli auth login`                                                                                                                                              |
+| `SESSION_EXPIRED`                |    `3` | 服务端要求重新登录。先区分浏览器与 CLI 会话，再检查 `auth status` 的存储方式和自动重新登录设置。仅获授权复用现有会话时，停止请求并报告失效                                                                                                             |
+| `CONFIG_INVALID`                 |    `4` | `~/.config/ztcli/config.json` 缺失、JSON 格式损坏、字段无效，或仓库 `.ztcli.json` 无效 → 运行 `ztcli auth login` 或检查文件                                                                                                                            |
+| `POLICY_DENIED`                  |    `4` | `allow_write: false`、目标超出 `allowed_products`/`allowed_projects`、修改受保护编辑字段、传入与 `base_url` 源站或子路径不匹配的禅道链接，或触碰本地敏感路径（如 `~/.ssh`、`.env`、`*.key`、`.git/`、`~/.config/ztcli`）→ 核对配置、链接站点或文件路径 |
+| `SECURITY_CROSS_ORIGIN_REDIRECT` |    `4` | 服务端返回指向其他源站的 HTTP 重定向，已中止以防泄露 `zentaosid` Cookie → 核对 `base_url` 与反向代理配置                                                                                                                                               |
+| `FORBIDDEN`                      |    `4` | 当前禅道账号无权访问或修改目标资源（HTTP 403 或跳转 `/user-deny`）→ 核对禅道服务端项目/产品权限                                                                                                                                                        |
+| `NOT_FOUND`                      |    `5` | 单号不存在或内置 `skill.manifest.json` 缺失 → 核对单号或安装完整发布包                                                                                                                                                                                 |
+| `STATE_CONFLICT`                 |    `6` | 前置状态不满足（如对非 `wait` 任务执行 `start`、重复确认缺陷、操作父任务/多人任务、草稿需求执行 `revert`），或服务端返回需人工确认的 JS `confirm(...)`（见 `error.details.server_confirm_prompt`）→ 只读核对状态或到网页处理                           |
+| `NETWORK_ERROR`                  |    `7` | DNS 解析失败、连接超时、TLS 证书校验失败或连接中断 → 检查网络、代理或 TLS 配置（见第 4 节）                                                                                                                                                            |
+| `RATE_LIMITED`                   |    `7` | 服务端返回 HTTP 429 或等待跨进程会话锁超时 → 稍候再试                                                                                                                                                                                                  |
+| `SERVER_ERROR`                   |    `7` | 禅道服务端返回 HTTP 5xx 错误 → 只读查询可稍候重试；写操作先只读核对结果                                                                                                                                                                                |
+| `WRITE_RESULT_UNKNOWN`           |    `8` | 非幂等写 `POST` 超时（普通表单 15 秒，附件上传 120 秒）、断连或响应体超限（20 MiB）→ **严禁重试**，先通过 `ztcli` 只读查询确认服务端实际状态                                                                                                           |
 
 ---
 
@@ -76,14 +76,15 @@
 ## 4. 认证、网络、TLS 与编码排查
 
 - **认证与配置命令**：
-  - `ztcli auth status` 仅查看本地状态。`allow_auto_relogin` 是配置值，`auto_relogin_enabled` 还取决于能否使用系统密钥环中已保存的密码。
-  - `ztcli auth check --no-refresh` 在线核验当前会话，需有读取“我的任务”的权限。浏览器登录不代表 CLI 会话有效，不要复制 Cookie。
+  - `ztcli auth status` 仅查看本地状态。`allow_auto_relogin` 是配置值，`auto_relogin_enabled` 还取决于能否使用系统密钥环中已保存的密码。在 `-o json`/`raw-json` 或非 TTY 环境下，自动重新登录成功不会向 `stderr` 输出提示（通过 `meta.session_refreshed: true` 识别），降级与异常告警仍输出至 `stderr`。
+  - `ztcli auth check --no-refresh` 需有读取“我的任务”的权限。会话核验通过后，用当前会话探测个人工时。`capabilities.effort_module` 为 `true` 表示返回有效工时集合，`false` 表示接口返回空响应或 404，`null` 表示权限、网络或响应格式原因导致无法确认。探测时会话过期返回退出码 3。浏览器登录不代表 CLI 会话有效，不要复制 Cookie。
   - `ztcli auth login [--url <base_url>] [--account <account>] [--password-stdin] [--no-save-password]`：交互或管道登录；
   - `ztcli auth logout` 尝试注销并清理本地会话与已保存密码，分别核对 `server_revoked`、`session_cleared`、`credential_cleared`。`session_cleared` 为 `null` 表示清理结果未确认，请用户检查会话存储后重新注销。如果无法确认旧密码已清除，请用户检查系统密钥环。CLI 会关闭密钥环自动重新登录，不要自行开启。
   - `ztcli config show` / `ztcli config set <key> <value>`：查看或修改配置；
-  - `ztcli doctor -o json` 检查 Node.js 版本、配置与 Skill。`data.session_present: false` 表示没有本地会话。`session_present` 或 `auth status` 的 `logged_in` 为 `null` 时，说明存储暂不可读或内容损坏。此时保活状态仅按站点和账号匹配，请先检查存储。若只允许使用现有会话，每条联网命令都要加 `--no-refresh`。若需持续禁用自动重新登录，请用户运行 `ztcli config set allow_auto_relogin false`。
+  - `ztcli doctor -o json` 检查 Node.js 版本、用户配置、仓库只读配置（`repo_config`）与 Skill（不发网络请求，`.ztcli.json` 损坏仅记录告警而不中断诊断）；附加 `--online` 可一并在线核验会话并探测站点能力（在线核验失败时写入 `online: false`、`online_error` 与告警，仍完整返回本地诊断信息）。`data.session_present: false` 表示没有本地会话。`session_present` 或 `auth status` 的 `logged_in` 为 `null` 时，说明存储暂不可读或内容损坏。此时保活状态仅按站点和账号匹配，请先检查存储。若只允许使用现有会话，每条联网命令都要加 `--no-refresh`。若需持续禁用自动重新登录，请用户运行 `ztcli config set allow_auto_relogin false`。
 - **后台保活默认开启**。先查 `ztcli auth status -o json` 或 `ztcli doctor -o json` 的 `data.keep_alive`。`enabled` 是配置开关，`running` 是运行标志。`status` 可区分启动中、运行中和停止中。查看 `last_activity_at` 了解最近业务活动，`last_check_at` 和 `last_ok_at` 记录最近检查及最后成功时间。
-  - `stop_reason` 为 `idle_timeout` 表示空闲超时（默认两小时），`process_exited` 表示后台进程意外退出。开关仍开启时，下次成功登录或成功访问业务接口会再次启动。业务活动会把下一次检查推迟 8 分钟。仅查看状态、执行 `auth check` 或保活检查不会延长空闲时限。
+  - 在非交互环境（非 TTY，如 AI Agent 工具调用或 CI 沙箱）中，若当前没有运行中的保活进程，业务命令不会自动派生后台进程，以避免子进程在命令结束时被宿主环境回收；在独立终端执行 `ztcli auth keep-alive start` 启动后，后续非 TTY 调用可跨调用自动续期 `last_activity_at`。
+  - `stop_reason` 为 `idle_timeout` 表示空闲超时（默认两小时），`process_exited` 表示运行中的后台进程意外退出，`start_terminated` 表示后台进程在启动阶段即被宿主环境回收。若同会话检测到 `start_terminated`，自动派生会暂停以避免重复启动失败；请在独立终端显式执行 `ztcli auth keep-alive start` 启动并等待进程就绪，或待下次重新登录后恢复。开关仍开启且未触发启动终止限制时，下次交互终端登录或成功访问业务接口会再次启动。业务活动会把下一次检查推迟 8 分钟。仅查看状态、执行 `auth check` 或保活检查不会延长空闲时限。
   - 切换站点、账号或更换会话时旧进程停止，开关设置保留。单次只读诊断可用 `ztcli task view 1001 --no-refresh --no-keep-alive`，只复用现有会话，不启动保活或延长空闲时限。已有保活进程不受影响。
   - 每次自动启动新进程时，交互终端会在标准错误流提示一次，复用时不重复提示。用户可用 `ztcli auth status -o text` 查看进程号、剩余时间、检查结果及停止原因。关闭终端后，独立的 Node.js 进程仍可运行。
   - `ztcli auth keep-alive start` 开启并启动后台，`ztcli auth keep-alive stop` 关闭并请求停止。两条命令都保存配置，须获授权后执行。同一会话重复启动会报 `STATE_CONFLICT`。仅停止保活会保留会话，`auth logout` 会请求停止并尝试注销，保留开关设置。
@@ -96,5 +97,6 @@
 - **代理与无密钥环环境**：
   - 配置标准环境变量 `HTTPS_PROXY` / `HTTP_PROXY` 时自动通过代理转发；
   - 无桌面密钥环（容器、WSL 或无 D-Bus 的 Linux）下，会话自动保存在 `~/.config/ztcli/session.json`（`0600` 权限），不保存密码，过期后重新执行 `ztcli auth login` 即可。
-- **Windows PowerShell 编码提示**：
+- **Windows PowerShell 参数与编码提示**：
+  - PowerShell 会将未加引号的逗号解析为数组参数，传递 `--fields`、`allowed_products`、`--mailto` 等逗号分隔值时请加双引号（如 `--fields "id,title,status"`），否则可能触发 `参数数量过多` 错误；
   - PowerShell 5.1 管道输入中文到 `--stdin`/`--spec-stdin` 易受默认编码影响，建议将多行中文写入 UTF-8 文件后通过 `--file`/`--desc-file`/`--steps-file`/`--from-draft`/`--spec` 传入。

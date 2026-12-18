@@ -2,7 +2,7 @@
 
 本文档提供研发人员与 AI 协同使用 `ztcli` 的 5 条常见操作流程。需要确认变更内容时，可先对任意写命令添加 `--dry-run -o text` 查看预检结果，确认无误后再去掉 `--dry-run` 提交。
 
-> **Windows PowerShell 提示**：下文多行命令使用 Unix/macOS `\` 续行；在 PowerShell 中请改用反引号 `` ` `` 或合并为单行，多行中文正文优先通过 UTF-8 文件（`--file` / `--desc-file` / `--steps-file` / `--from-draft` / `--spec`）传入。
+> **Windows PowerShell 提示**：下文多行命令使用 Unix/macOS `\` 续行；在 PowerShell 中请改用反引号 `` ` `` 或合并为单行，含逗号的参数（如 `--fields "id,title"`）需使用双引号包裹，多行中文正文优先通过 UTF-8 文件（`--file` / `--desc-file` / `--steps-file` / `--from-draft` / `--spec`）传入。
 
 ---
 
@@ -140,7 +140,7 @@
 
    ```sh
    ztcli draft effort --id 1001 --since yesterday -o json
-   ztcli effort list --task 1001 --fields date,consumed,left,work
+   ztcli effort list --task 1001 --fields "date,consumed,left,work"
    ```
 
    对照 `data.evidence`、已有工时和单据目标，排除已登记或无关的工作。需要核对需求版本时，在草稿命令中加入 `--check-story`。企业版可再用 `ztcli effort list --all --since 2026-12-01 --until 2026-12-07` 汇总个人周记录。

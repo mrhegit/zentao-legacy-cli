@@ -38,6 +38,8 @@ jobs:
           npm install --prefix ./smoke --ignore-scripts --no-audit --no-fund "$GITHUB_WORKSPACE/ztcli.tgz"
           test "v$(./smoke/node_modules/.bin/ztcli --version)" = "$GITHUB_REF_NAME"
           ./smoke/node_modules/.bin/ztcli --help
+          ./smoke/node_modules/.bin/ztcli config show -o json
+          ./smoke/node_modules/.bin/ztcli task edit --help
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-package

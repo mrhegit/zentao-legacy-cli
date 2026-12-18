@@ -26,12 +26,12 @@ ztcli draft resolve --id 2001 --base HEAD~3 -o json
 ### 核对已登记的工时
 
 ```sh
-ztcli effort list --all --since 2026-12-01 --until 2026-12-07 --fields date,object_id,consumed,work
+ztcli effort list --all --since 2026-12-01 --until 2026-12-07 --fields "date,object_id,consumed,work"
 ztcli effort list --task 1001 --since 2026-12-01 -o json
 ztcli effort list --bug 2001 -o json
 ```
 
-工时支持 `--fields id,date,account,consumed,left,work`，个人明细还可选 `object_type`、`object_id`、`object_title`。企业版个人工时可按日志日期筛选。检查 `meta.pagination.complete`，默认的 `--all` 最多扫描 500 条原始记录。单据工时按单次响应读取，日期含首尾，不使用分页参数。开源版 12.5.3 支持任务工时。个人和缺陷工时接口不可用时会报 `CAPABILITY_UNSUPPORTED`，不能据此认定没有工时。
+工时支持 `--fields "id,date,account,consumed,left,work"`，个人明细还可选 `object_type`、`object_id`、`object_title`。企业版个人工时可按日志日期筛选。检查 `meta.pagination.complete`，默认的 `--all` 最多扫描 500 条原始记录。单据工时按单次响应读取，日期含首尾，不使用分页参数。开源版 12.5.3 支持任务工时。个人和缺陷工时接口不可用时会报 `CAPABILITY_UNSUPPORTED`，不能据此认定没有工时。
 
 ## 2. 内容整理与确认要点
 

@@ -17,9 +17,9 @@ ztcli case list --product 8 --keyword 登录 --all
 ztcli case view 41
 ztcli module list --product 8
 
-ztcli task list --project 11 --status doing --assigned-to demo --all --fields id,title
+ztcli task list --project 11 --status doing --assigned-to demo --all --fields "id,title"
 ztcli bug list --product 8 --keyword 登录 --date-field edited --since 2026-12-01 --until 2026-12-15 --all
-ztcli story list --product 8 --all --max-items 1000 --fields id,title,status
+ztcli story list --product 8 --all --max-items 1000 --fields "id,title,status"
 ```
 
 - 缺少必需的项目或产品编号时，CLI 从 Git 仓库根目录的 `.ztcli.json` 读取 `default_project` 或 `default_product`。显式参数优先。用 `meta.container` 核对实际编号和来源，`cli` 表示命令行，`repo` 表示仓库配置。
@@ -34,7 +34,7 @@ ztcli story list --product 8 --all --max-items 1000 --fields id,title,status
 
 - `case list --product 8` 查询产品测试用例。查看 `case view 41` 的 `precondition`、`steps[].description` 和 `steps[].expect`，通过 `parent_id` 核对上下级步骤。
 - `build list` 选择 `--project` 或 `--product` 之一，不传时依次查仓库的 `default_project` 和 `default_product`。`build view 12` 展示版本页面可见的需求和缺陷，若 `story_total`、`bug_total` 大于返回条数，请在网页核对其他页。`case view` 和 `build view` 每次只读一个编号，含图时返回 `images` 清单。
-- `effort list --all --since 2026-12-01 --until 2026-12-07` 汇总个人日志，日期依据为工时日期。查询单张单据时改用 `effort list --task 1001` 或 `effort list --bug 2001`，可指定日期范围，不传分页参数。选择字段时可用 `--fields date,consumed,work,images`，`images` 对应每条工时的图片清单，个人工时可加 `object_type,object_id,object_title`。接口差异见[工时说明](effort-git.md)。
+- `effort list --all --since 2026-12-01 --until 2026-12-07` 汇总个人日志，日期依据为工时日期。查询单张单据时改用 `effort list --task 1001` 或 `effort list --bug 2001`，可指定日期范围，不传分页参数。选择字段时可用 `--fields "date,consumed,work,images"`，`images` 对应每条工时的图片清单，个人工时可加 `object_type,object_id,object_title`。接口差异见[工时说明](effort-git.md)。
 
 ### 个人列表与详情
 
@@ -42,21 +42,25 @@ ztcli story list --product 8 --all --max-items 1000 --fields id,title,status
 
 ```sh
 # 按角色查询我的任务（role: assignedTo | openedBy | finishedBy，默认 assignedTo）
-ztcli my tasks --role assignedTo --status doing --page 1 --limit 20 --fields id,title,status -o json
+ztcli my tasks --role assignedTo --status doing --page 1 --limit 20 --fields "id,title,status" -o json
 ztcli my tasks --role finishedBy --project 11 --page 1 --limit 20 -o json
 
 # 按角色查询我的需求（role: assignedTo | openedBy，默认 assignedTo；支持 --product，不支持 --project）
-ztcli my stories --role openedBy --product 8 --page 1 --limit 20 --fields id,title,status -o json
+ztcli my stories --role openedBy --product 8 --page 1 --limit 20 --fields "id,title,status" -o json
 
 # 按角色查询我的缺陷（role: assignedTo | openedBy | resolvedBy，默认 assignedTo）
 ztcli my bugs --role resolvedBy --product 8 --project 11 --page 1 --limit 20 -o json
 
+# 按禅道详情链接直查（支持标准路径与 ?m=...&f=view&... 参数，自动校验同站与子路径）
+ztcli view "https://zentao.example.internal/task-view-1001.html" --full -o md
+ztcli task view "https://zentao.example.internal/task-view-1001.html" 1002 --brief
+
 # 只读取需要的详情字段
 ztcli task view 1001 1002 --brief
-ztcli bug view 2001 --fields id,title,steps
-ztcli story view 3001 --fields spec,verify
+ztcli bug view 2001 --fields "id,title,steps"
+ztcli story view 3001 --fields "spec,verify"
 ztcli story view 3001 --brief --related
-ztcli story view 3001 3002 --fields id,title,related
+ztcli story view 3001 3002 --fields "id,title,related"
 
 # 分页查看历史记录（支持省略单号按当前 Git 分支推断）
 ztcli task history 1001 --offset 0 --limit 20 -o json
@@ -65,11 +69,21 @@ ztcli bug history 2001 --offset 0 --limit 20 -o json
 ```
 
 - 详情的 `--brief` 返回编号、标题、状态、优先级、指派人等主要字段，省略正文和历史。它与 `--fields` 互斥。仅任务、缺陷详情支持 `--full`，与 `--brief` 互斥。`--fields` 接受逗号分隔的顶层字段名。任务和缺陷选择 `story` 或 `story_version_drift` 时会读取关联需求。同时使用 `--full` 和 `--fields` 时，以所选字段为准。只选 `id,title` 不会发起关联需求查询。
-- 指定详情字段并下载图片时，使用 `--fields id,images --images`。历史图片的范围受 `--history-limit` 限制。 `--images` 与 `--brief` 互斥，和 `--fields` 合用时必须选中 `images`。
+- 指定详情字段并下载图片时，使用 `--fields "id,images" --images`。历史图片的范围受 `--history-limit` 限制。 `--images` 与 `--brief` 互斥，和 `--fields` 合用时必须选中 `images`。
 - `task|story|bug` 的 `view` 与 `history` 均支持省略单号按当前 Git 分支与 `.ztcli.json` 规则推断；详情默认返回最近 5 条历史记录，传入 `--history-limit 0` 可跳过历史。
 - 关联需求的任务或缺陷可通过 `ztcli task view <id> --full --images -o md` 或 `ztcli bug view <id> --full --images -o md` 联查需求正文；若 `story_version_drift` 为 `true`（或 `meta.warnings` 含 `STORY_VERSION_DRIFT`），先提示用户核对需求历史变更。`false` 表示两个版本一致，未核对或版本号缺失时为 `null`。多编号结果请逐项查看 `items[].data.story_version_drift` 与 `items[].warnings`。
 - `--related` 仅展开一层关联摘要，可与 `--brief` 同用。传入 `--fields` 时显式选择 `related` 即可。关联任务、需求、缺陷和用例分别在 `tasks`、`stories`、`bugs`、`cases` 中，个别条目可能只有编号。不要根据空标题猜测内容。
-- `task view`、`bug view`、`story view` 每次最多接受 100 个不同编号，使用空格分隔，按输入顺序逐条查询。单个编号仍直接返回详情。多个编号的 JSON 使用 `data.items`、`data.errors`、`data.summary`，成功项保留 `id`、`data`、`warnings`，有历史分页时另带 `pagination` 和 `next_command`。遇到认证或参数错误，查看 `skipped_ids` 确认未执行的编号。若部分失败，退出码非零，仍可读取成功项。
+- `task view`、`bug view`、`story view` 均支持传入单号或同实体禅道详情链接（允许单条与批量混合，实体不匹配时返回 `INVALID_ARGUMENT`；跨站或子路径不匹配时返回 `POLICY_DENIED`）；每次最多接受 100 个不同编号，使用空格分隔，按输入顺序逐条查询。顶层快捷命令 `ztcli view <url>` 自动识别任务、缺陷或需求并复用详情查询与全部展示选项（`--brief`、`--full`、`--related`、`--fields`、`--images`、`--image-dir`、`--history-limit`、`--max-stdout-bytes`；传入需求链接时自动忽略 `--full`）。单个编号仍直接返回详情。多个编号的 JSON 使用 `data.items`、`data.errors`、`data.summary`，成功项保留 `id`、`data`、`warnings`，有历史分页时另带 `pagination` 和 `next_command`。遇到认证或参数错误，查看 `skipped_ids` 确认未执行的编号。若部分失败，退出码非零，仍可读取成功项。
+
+### 常用 `--fields` 字段速查
+
+在 PowerShell 中，逗号分隔的 `--fields` 参数请使用双引号包裹（如 `--fields "id,title,status"`）。传入未识别字段时，CLI 会在错误信息及 `error.details.allowed_fields` 中返回当前命令支持的完整字段列表。
+
+| 命令类型                                     | 常用字段                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 列表（`my` / `task\|bug\|story\|case list`） | `id`、`title`、`status`、`type`、`priority`、`severity`、`project`、`product`、`module`、`assigned_to`、`opened_by`、`opened_date`、`last_edited_date`、`deadline`、`estimate`、`consumed`、`left`、`story_id`、`parent_id`、`stage`、`plan`、`resolution`                                                                                 |
+| 详情（`task\|bug\|story view`）              | 除上述常用字段外，任务含 `description`、`children`、`story`、`story_version_drift`、`efforts`、`files`、`history`、`images`、`related`；缺陷含 `steps`、`story`、`story_version_drift`、`efforts`、`files`、`history`、`images`、`related`；需求含 `spec`、`verify`、`files`、`history`、`images`、`related`（`-o raw-json` 另支持 `raw`） |
+| 工时列表（`effort list`）                    | `id`、`date`、`account`、`consumed`、`left`、`work`、`images`；个人工时（未指定 `--task`/`--bug`）另含 `object_type`、`object_id`、`object_title`                                                                                                                                                                                          |
 
 ## 2. 表单探测与枚举选项查询（`probe`）
 

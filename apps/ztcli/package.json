@@ -1,6 +1,6 @@
 {
   "name": "@mrhenpm/ztcli",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "禅道企业版 4.1.3 及对应开源版 12.5.x 读写合一命令行工具与 Agent Skill 套件",
   "license": "MIT",
   "type": "module",
@@ -20,7 +20,7 @@
   },
   "files": [
     "bin/ztcli.mjs",
-    "dist/ztcli.mjs",
+    "dist/",
     "skills/",
     "README.md",
     "LICENSE"

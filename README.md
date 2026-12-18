@@ -2,7 +2,7 @@
 
 [![Node.js >=22.12](https://img.shields.io/badge/node-%3E%3D22.12-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Target ZenTao](https://img.shields.io/badge/ZenTao-Biz%204.1.3%20%2F%20OSS%2012.5.x-0c64eb)](docs/ARCHITECTURE.md)
-![Version 1.0.1](https://img.shields.io/badge/version-1.0.1-0a7ea4)
+![Version 1.0.2](https://img.shields.io/badge/version-1.0.2-0a7ea4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 面向 **禅道企业版 4.1.3** 及对应 **开源版 12.5.x**（旧版 ZenTaoPHP `PATH_INFO` 接口，不含 RESTful API v1/v2；其他版本不做额外保证）的读写合一 TypeScript 命令行工具（`@mrhenpm/ztcli` / `ztcli`）与配套 Agent Skill（[`skills/zentao-legacy-cli/SKILL.md`](skills/zentao-legacy-cli/SKILL.md)），适用于日常终端操作及 Codex、Claude Code、Cursor 等 AI 编程客户端。
@@ -48,12 +48,12 @@ printf '%s\n' "$ZENTAO_PASSWORD" | ztcli auth login \
 
 - 系统密钥环可用时默认保存密码，可用 `ztcli auth login --no-save-password` 只保存会话。没有密钥环时，会话保存在 `~/.config/ztcli/session.json`（`0600`），不保存密码。
 - `ztcli auth status` 检查本地存储，`ztcli auth check --no-refresh` 在线核验当前会话。浏览器和 CLI 各自保存会话。存储无法读取时，`auth status` 的 `logged_in` 和 `doctor` 的 `session_present` 为 `null`，保活进程仅按站点和账号匹配。请先检查存储，避免重复登录。
-- 密钥环已保存密码时，缺少会话或会话过期可能触发**自动重新登录**，即使只做查询或预检也可能产生登录记录。加 `--no-refresh` 可单次禁用，运行 `ztcli config set allow_auto_relogin false` 可持续禁用。两者都不影响手动登录。
+- 密钥环已保存密码时，缺少会话或会话过期可能触发**自动重新登录**，即使只做查询或预检也可能产生登录记录。加 `--no-refresh` 可单次禁用，运行 `ztcli config set allow_auto_relogin false` 可持续禁用。两者都不影响手动登录。在 `-o json`/`raw-json` 或非 TTY 环境下自动重新登录成功不会向 `stderr` 输出提示（结果通过 `meta.session_refreshed: true` 传达），异常或存储降级告警仍输出至 `stderr`。
 - `ztcli auth logout` 尝试注销并清理本地会话与已保存密码。`session_cleared` 为 `null` 表示无法确认密钥环和本地文件中的会话均已清除，请检查会话存储后重新注销。若无法确认旧密码已清除，CLI 会发出警告并关闭密钥环自动重新登录。
 
 #### 按需后台保活（默认开启）
 
-登录或需要认证的业务命令成功后，CLI 会按需启动一个独立的 Node.js 进程。联网预检（`--dry-run`）也计入活动，批量命令须全部成功。每次自动启动新进程时，交互终端会提示进程号、检查间隔、空闲时限和关闭命令。复用已有进程时不重复提示。
+登录或需要认证的业务命令成功后，CLI 会按需启动一个独立的 Node.js 进程。联网预检（`--dry-run`）也计入活动，批量命令须全部成功。每次自动启动新进程时，交互终端会提示进程号、检查间隔、空闲时限和关闭命令。复用已有进程时不重复提示。在非交互（非 TTY）环境下，若当前没有运行中的保活进程，业务命令不会自动派生新进程；用户在独立终端运行 `ztcli auth keep-alive start` 后，后续非 TTY 调用可跨调用自动续期。若同会话保活进程在启动阶段被宿主环境终止（`stop_reason: "start_terminated"`），自动派生会暂停，直至手动启动或下次重新登录恢复。
 
 关闭终端后保活仍会继续。后台每隔 8 分钟检查一次“我的任务”，新的业务活动会推迟下次检查。持续使用时没有固定运行时长上限。默认空闲 2 小时后进程退出，下次使用时可再次启动。保活检查、`auth check`、`auth status` 和 `doctor` 不延长空闲时限。
 
@@ -93,13 +93,15 @@ ztcli config show -o text
 
 ```sh
 ztcli config set allow_write false
-ztcli config set allowed_products 8,9
+ztcli config set allowed_products "8,9"
 ztcli config set allowed_projects 11
 # 内网自签名 HTTPS 证书按需启用
 ztcli config set allow_insecure_tls true
 ```
 
 ### 4. 导出配套 Agent Skill（可选）
+
+配套 Skill 支持 CLI `>=1.0.2` 且 `<2.0.0`。运行 `ztcli doctor` 可检查已安装的 Skill 是否兼容。
 
 ```sh
 ztcli skill export --target codex   # 支持 codex | claude | cursor | agents
@@ -125,18 +127,19 @@ ztcli case list --product 8 --keyword 登录
 ztcli case view 41
 
 # 项目任务、产品缺陷和研发需求。--all 从第一页开始扫描，默认最多处理 500 条
-ztcli task list --project 11 --assigned-to demo --status doing --all --fields id,title,status
+ztcli task list --project 11 --assigned-to demo --status doing --all --fields "id,title,status"
 ztcli bug list --product 8 --keyword 登录 --date-field edited --since 2026-12-01 --until 2026-12-15
-ztcli story list --product 8 --all --max-items 1000 --fields id,title
+ztcli story list --product 8 --all --max-items 1000 --fields "id,title"
 
 # 按角色筛选列表（只返回必要字段）
-ztcli my tasks --role assignedTo --project 11 --fields id,title,status -o json
+ztcli my tasks --role assignedTo --project 11 --fields "id,title,status" -o json
 ztcli my bugs --role openedBy --product 8 -o table
 ztcli my stories --role assignedTo --product 8 -o json
 
-# 查看详情（支持省略单号，按当前 Git 分支自动推断）
-ztcli task view 1001 1002 --brief
-ztcli bug view 2001 --fields id,title,steps
+# 查看详情（支持单号、省略单号按当前 Git 分支推断，或直接传入当前站点的禅道详情链接）
+ztcli view "https://zentao.example.internal/task-view-1001.html" --full -o md
+ztcli task view 1001 "https://zentao.example.internal/task-view-1002.html" --brief
+ztcli bug view 2001 --fields "id,title,steps"
 ztcli task view 1001 --full --images -o md
 ztcli bug view 2001 --full --images -o md
 ztcli story view 3001 --related --images -o md
@@ -148,7 +151,7 @@ ztcli file download 501 --out ./downloads
 ztcli file download --bug 2001 --all --out ./downloads
 
 # 按日志日期汇总个人工时（企业版），或读取一张单据的工时
-ztcli effort list --since 2026-12-01 --until 2026-12-07 --all --fields date,object_id,work,consumed
+ztcli effort list --since 2026-12-01 --until 2026-12-07 --all --fields "date,object_id,work,consumed"
 ztcli effort list --task 1001
 ztcli effort list --bug 2001
 
@@ -224,6 +227,7 @@ Markdown 中的 `![示例](images/demo.png)` 默认只保留图片文字。要�
 | `auth`               | `login`、`status`、`check`、`keep-alive start`、`keep-alive stop`、`logout`                                                                                        | 登录会话与凭据管理                                    |
 | `config`             | `show`、`set <key> <value>`                                                                                                                                        | 查看和修改 `~/.config/ztcli/config.json`              |
 | `doctor`             | —                                                                                                                                                                  | 检查运行环境、配置、会话状态与 Skill 版本             |
+| `view`               | `<url>`                                                                                                                                                            | 按当前站点的禅道详情链接直查任务、缺陷或需求详情      |
 | `product`、`project` | `list`                                                                                                                                                             | 按名称、状态筛选，可用 `--all` 跨页查询               |
 | `user`               | `list --project <id>`                                                                                                                                              | 按账号或姓名查询项目成员                              |
 | `build`              | `list`、`view <id>`                                                                                                                                                | 按项目或产品列出版本，查看关联需求和缺陷              |
@@ -277,7 +281,7 @@ Markdown 中的 `![示例](images/demo.png)` 默认只保留图片文字。要�
 | `allow_insecure_tls` | `boolean`  | `false`  | 设为 `true` 时允许自签名证书或跳过证书链校验                                       |
 | `session_store`      | `string`   | 自动维护 | 会话存储方式：`keyring`（系统密钥环）或 `file`（`~/.config/ztcli/session.json`）   |
 
-用 `ztcli config set allowed_projects 11,12` 限制可写范围。`all` 或 `[]` 表示取消该项限制。关闭业务写入和预检使用 `ztcli config set allow_write false`。
+用 `ztcli config set allowed_projects "11,12"` 限制可写范围。`all` 或 `[]` 表示取消该项限制。关闭业务写入和预检使用 `ztcli config set allow_write false`。
 
 ### 仓库级配置：`.ztcli.json`（可选）
 
@@ -335,10 +339,10 @@ Markdown 中的 `![示例](images/demo.png)` 默认只保留图片文字。要�
 - `my` 按本人角色查询。要查其他成员的单据，使用 `task list --project` 或 `bug list --product`、`story list --product`。不指定状态时查询所有可见状态。省略必需的项目或产品编号时，使用仓库的 `default_project` 或 `default_product`。显式参数优先。
 - 列表默认每页 20 条，在客户端按已读记录筛选。`--keyword` 忽略大小写。任务、缺陷、需求、用例和 `my` 列表可用 `--date-field opened`（默认）按创建日筛选，或用 `--date-field edited` 按最后编辑日筛选。`--since` 和 `--until` 使用 `YYYY-MM-DD`，包含起止两天。单页没有匹配项时，请检查 `meta.pagination.has_more`。
 - 任务、缺陷、需求、用例、产品、项目和个人工时列表的 `--all` 从首页逐页读取，按编号去重。默认每页 100 条，`--max-items` 默认限制为筛选前 500 条。实际页长以服务端响应为准。翻页期间页码回退时保留已读结果，`meta.pagination.complete` 为 `false`。手动指定越界的 `--page` 会报错。各字段含义和示例见[查询说明](skills/zentao-legacy-cli/references/read-workflow.md)。
-- 任务、缺陷、需求详情使用 `--brief` 查看摘要，或用 `--fields` 选择顶层字段。`--brief` 不能与 `--fields` 同用。仅 `task view` 和 `bug view` 支持 `--full`，也不能与 `--brief` 同用。任务和缺陷选择 `story` 或 `story_version_drift` 时会读取关联需求。同时使用 `--full` 和 `--fields` 时，以选定字段为准。`story_version_drift` 为 `true` 表示单据关联的需求版本与当前版本不同，`false` 表示一致，`null` 表示未核对或缺少版本号。下载详情图片时不能使用 `--brief`，指定 `--fields` 时必须选中 `images`。
+- 任务、缺陷、需求详情使用 `--brief` 查看摘要，或用 `--fields` 选择顶层字段。`--brief` 不能与 `--fields` 同用。仅 `task view` 和 `bug view` 支持 `--full`，也不能与 `--brief` 同用；使用顶层 `ztcli view <url>` 传入需求链接时会自动忽略 `--full`。任务和缺陷选择 `story` 或 `story_version_drift` 时会读取关联需求。同时使用 `--full` 和 `--fields` 时，以选定字段为准。`story_version_drift` 为 `true` 表示单据关联的需求版本与当前版本不同，`false` 表示一致，`null` 表示未核对或缺少版本号。下载详情图片时不能使用 `--brief`，指定 `--fields` 时必须选中 `images`。
 - `--related` 附带当前单据的一层关联摘要，可搭配 `--brief`。使用 `--fields` 时需选中 `related`。关联内容以服务器返回的可见条目为准。
 - `draft effort` 和 `draft resolve` 的 JSON 包含 `markdown` 和 `evidence`。后者列出本地 Git 提交、已提交文件变化和工作区统计，口径见[Git 说明](skills/zentao-legacy-cli/references/effort-git.md)。默认从本地整理，`--base` 和 `--since` 不能同时指定。需要联网核对关联需求版本时，显式添加 `--check-story`，检查 `data.story_check`。
-- 个人工时通过 `effort list` 查询，按日志日期过滤。选择 `--fields work,images` 可同时查看工时内容和对应图片清单。指定 `--task` 或 `--bug` 时只查询对应单据，不能同时传分页参数。开源版 12.5.3 可以读取任务工时，缺少个人和缺陷工时接口时返回 `CAPABILITY_UNSUPPORTED`。
+- 个人工时通过 `effort list` 查询，按日志日期过滤。选择 `--fields "work,images"` 可同时查看工时内容和对应图片清单。指定 `--task` 或 `--bug` 时只查询对应单据，不能同时传分页参数。开源版 12.5.3 可以读取任务工时，缺少个人和缺陷工时接口时返回 `CAPABILITY_UNSUPPORTED`。
 - `build view` 显示版本页面返回的需求和缺陷。若 `story_total` 或 `bug_total` 大于返回的条数，请在网页核对后续页面。`case view` 和 `build view` 只接受单个编号，含图片时会返回 `images` 清单。
 - 创建需要能读取本人创建列表。单条成功返回 `created_id`，批量成功按输入顺序返回 `created_ids`，排除禅道为保留已耗工时而克隆的子任务。独立上传只用 `entity_id` 标识所属单据，文件编号请查 `file list`。
 - 服务端提示同名并指向已有单据时退出 `6`。开源版 12.5.3 拒绝同一批次内重复的任务名称时，返回校验错误，退出 `2`。写入后响应不明、编号冲突、回查失败或只创建了部分单据时退出 `8`。请先核对列表或父任务，避免重复提交。
@@ -379,7 +383,7 @@ pnpm exec biome check .
 
 维护者提交版本更新后，推送与包版本一致的新标签（格式为 `v主版本.次版本.补丁版本`）。普通分支推送不会触发发布。
 
-1. 同步更新 `apps/ztcli/package.json` 的版本、`packages/cli-shared/src/index.ts` 的 CLI 版本、Skill 清单和 `SKILL.md` 的 `skill_version`，以及本页版本徽章。
+1. 同步更新 `apps/ztcli/package.json` 的版本、`packages/cli-shared/src/index.ts` 的 CLI 版本、Skill 清单和 `SKILL.md` 的 `skill_version`，以及本页版本徽章（构建入口版本自动从 `apps/ztcli/package.json` 注入，并由 `sync-skill.mjs` 统一核验）。
 2. [发布工作流](.github/workflows/publish.yml) 核对版本，运行检查和测试，在工作区外试装打好的包。
 3. GitHub Actions 在 `npm` 环境通过 OIDC 将同一安装包发布为 `latest`，随后创建对应的 [GitHub Release](https://github.com/mrhegit/zentao-legacy-cli/releases)。
 

@@ -9,6 +9,7 @@ const targetDir = join(root, "apps", "ztcli", "skills", "zentao-legacy-cli");
 const manifestPath = join(sourceDir, "skill.manifest.json");
 const skillDocPath = join(sourceDir, "SKILL.md");
 const pkgPath = join(root, "apps", "ztcli", "package.json");
+const cliSharedPath = join(root, "packages", "cli-shared", "src", "index.ts");
 
 function parseFrontmatterMetadata(markdown) {
   const normalized = markdown.replace(/\r\n/g, "\n");
@@ -53,6 +54,15 @@ const version = execFileSync(process.execPath, [entry, "--version"], {
 if (version !== cliPkg.version) {
   mismatches.push(
     `CLI --version (${version}) 与 apps/ztcli/package.json.version (${cliPkg.version}) 不一致`,
+  );
+}
+const cliSharedMatch = /export\s+const\s+version\s*=\s*["']([^"']+)["']/.exec(
+  readFileSync(cliSharedPath, "utf8"),
+);
+const cliSharedVersion = cliSharedMatch?.[1] ?? null;
+if (cliSharedVersion !== cliPkg.version) {
+  mismatches.push(
+    `packages/cli-shared/src/index.ts version (${cliSharedVersion ?? "缺失"}) 与 apps/ztcli/package.json.version (${cliPkg.version}) 不一致`,
   );
 }
 if (manifest.skill_version !== cliPkg.version) {

@@ -3,7 +3,7 @@ import { sanitize, sanitizeValue } from "@ztcli/security";
 
 export * from "./git.js";
 
-export const version = "1.0.1";
+export const version = "1.0.2";
 export type SpillResult = { path: string; lines: number; bytes: number };
 export type CliMode = "read" | "write" | "dry-run";
 export type Meta<M extends CliMode = "read"> = {

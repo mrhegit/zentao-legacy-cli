@@ -20,9 +20,9 @@
 
 ### 打包与元数据同步
 
-- `apps/ztcli` 使用 `tsdown` 将工作区内部包及 `zod`、`commander`、`cheerio` 打包为单文件 ESM 入口：`apps/ztcli/bin/ztcli.mjs` → `apps/ztcli/dist/ztcli.mjs`。
+- `apps/ztcli` 使用 `tsdown` 构建 ESM 分包。`bin/ztcli.mjs` 加载 `dist/ztcli.mjs`，后台保活使用 `dist/keep-alive-worker.mjs`。发布包包含整个 `dist/` 目录。
 - 未内联的运行时外部依赖仅保留 3 项：`@napi-rs/keyring`（原生密钥环绑定）、`undici`（HTTP 代理与 TLS 传输）与 `turndown`（HTML 转 Markdown）。
-- 根目录 `skills/zentao-legacy-cli/` 为配套 Agent Skill 的唯一源文件，由 `scripts/sync-skill.mjs` 同步至 `apps/ztcli/skills/zentao-legacy-cli/`；`apps/ztcli/src/local.ts` 在运行时优先定位包内目录，缺失时回退工作区根目录。
+- `scripts/sync-skill.mjs` 核对 CLI 与 Skill 版本一致后，将根目录 `skills/zentao-legacy-cli/` 同步至 `apps/ztcli/skills/zentao-legacy-cli/`。`apps/ztcli/src/skill.ts` 优先读取包内目录，缺失时查找工作区根目录。
 - `prepack` 先运行 `pnpm run build`，构建 CLI 并同步 Skill。随后由 `scripts/sync-pkg-meta.mjs` 将根目录 `README.md`（相对链接自动改写为完整 GitHub URL）与 `LICENSE` 同步至 `apps/ztcli/`。
 
 ---
@@ -37,10 +37,11 @@
   - 当 `allow_auto_relogin` 为 `true`（默认），未传全局 `--no-refresh`，且系统密钥环已保存密码时，`createReader` 可以在缺少会话或读取时会话过期后自动重新登录。每个 `Reader` 最多触发一次，并发读取共享结果，写入使用 `reader.currentSid`，不重发业务 `POST`。
   - 手动登录、退出和自动重新登录使用 `~/.config/ztcli/run/session.lock` 互斥。回收超时锁前检查持有者。无权探测进程时保留锁，只有确认持有者已退出或锁已损坏才回收。自动重新登录在锁内核对站点、账号与配置，可复用其他进程刚保存的会话。两次尝试至少间隔 30 秒。认证被拒时尝试清除已保存的密码和会话。若无法确认旧密码已清除，`clearLoginCredential` 会发出警告，并在站点与账号仍匹配时禁用通过密钥环自动重新登录。
 - **按需保活**（`apps/ztcli/src/keep-alive.ts`）
-  - `keep_alive` 默认开启。登录或已认证的业务命令成功后按需启动后台，更新最近业务活动时间，推迟下次检查和空闲截止时间。批量命令须全部成功才记录活动。空闲满 `keep_alive_ttl`（默认 2 小时）后进程退出。持续使用时没有固定运行时长上限。全局选项 `--no-keep-alive` 跳过本次自动启动和活动记录，已有进程不受影响。
+  - `keep_alive` 默认开启。登录或已认证的业务命令成功后，交互终端可按需启动后台，非交互调用只为已有进程续期。批量命令须全部成功才记录活动。空闲满 `keep_alive_ttl`（默认 2 小时）后进程退出。持续使用时没有固定运行时长上限。`--no-keep-alive` 跳过本次自动启动和续期。
   - 保活与 `auth check` 都用 `Reader.check()` 请求 `/my-task-assignedTo-id_desc-0-1-1.json`，校验响应中的 `tasks`。保活只用现有会话。后台默认每 8 分钟检查一次，保活请求、`auth check`、`auth status` 和 `doctor` 均不算业务活动。
+  - `auth check` 和 `doctor --online` 核验会话后用当前会话探测个人工时，探测本身不触发重登。工时集合按 `parseMyEfforts` 校验。认证失败和安全错误传给上层。
   - 启动时在会话锁内检查 `~/.config/ztcli/run/keep-alive.json`，并发请求共用一个进程。联网预检成功也会记录活动。子进程独立于终端运行。每次自动启动新进程并保存状态后，仅向交互终端的标准错误流提示一次。自动启动或记录活动失败时仅发出警告，保留原业务结果。
-  - 状态文件保存进程号、运行标识、最近业务活动、检查结果与停止原因。`auth status`、`doctor` 通过 `data.keep_alive` 区分配置是否开启和进程是否运行。进程意外退出时，`readKeepAlive` 报告 `process_exited`。无法读取会话时只按站点和账号查找进程，状态查询用 `null` 表示会话未确认。
+  - `auth status` 和 `doctor` 通过 `data.keep_alive` 区分保活开关和进程状态。启动阶段意外退出记为 `start_terminated`，同一会话暂停自动启动，直至手动启动或重新登录。运行中意外退出记为 `process_exited`。无法读取会话时只按站点和账号查找进程，状态查询用 `null` 表示会话未确认。
   - `auth keep-alive start` 开启保活并立即检查一次，`auth keep-alive stop` 关闭保活并请求进程退出。两条命令均保存开关。`start --foreground` 用于前台诊断，不修改持久配置。注销、会话失效、更换会话、切换站点、账号或 TLS 设置时请求旧进程退出，保留开关设置。前台诊断按固定间隔检查，`--non-interactive` 需要显式的 `--duration`。
 
 ---
