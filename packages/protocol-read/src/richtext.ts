@@ -12,9 +12,17 @@ import {
   stripBasePath,
   tryImageInfo,
 } from "@ztcli/security";
-import { load } from "cheerio";
-import TurndownService from "turndown";
+import type { load as CheerioLoad } from "cheerio";
+import type TurndownService from "turndown";
 import { saveCacheFile } from "./cache.js";
+
+let cachedCheerioLoad: typeof CheerioLoad | undefined;
+async function getCheerioLoad(): Promise<typeof CheerioLoad> {
+  if (!cachedCheerioLoad) {
+    cachedCheerioLoad = (await import("cheerio")).load;
+  }
+  return cachedCheerioLoad;
+}
 
 const IMAGE_DOWNLOAD_CONCURRENCY = 3;
 
@@ -48,11 +56,15 @@ const COMMON_MIMES: Readonly<Record<string, string>> = {
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
-// 惰性单例：避免未调用 richText() 的路径在模块加载阶段初始化 TurndownService。
+// 按需动态加载 turndown，避免未触发富文本转换的命令承担解析与初始化开销。
 let turndownInstance: TurndownService | undefined;
-function getTurndown(): TurndownService {
+async function getTurndown(): Promise<TurndownService> {
   if (!turndownInstance) {
-    turndownInstance = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
+    const mod = await import("turndown");
+    const TurndownCtor = (
+      "default" in mod && typeof mod.default === "function" ? mod.default : mod
+    ) as typeof TurndownService;
+    turndownInstance = new TurndownCtor({ headingStyle: "atx", codeBlockStyle: "fenced" });
   }
   return turndownInstance;
 }
@@ -255,6 +267,7 @@ export async function richText(
     return resolvedDir;
   };
 
+  const load = await getCheerioLoad();
   const $ = load(options.plain ? "" : html, {}, false);
   if (options.plain) $.root().text(html);
   $("script,style,iframe,object,embed,svg,math,template,link,meta,base,form,noscript").remove();
@@ -512,7 +525,7 @@ export async function richText(
     el.replaceWith(`<p>${marker}${tables.length}</p>`);
   }
 
-  let text = getTurndown()
+  let text = (await getTurndown())
     .turndown($.html())
     .replaceAll("<", "&lt;")
     .replaceAll("\\[原型图 #", "[原型图 #")

@@ -459,7 +459,7 @@ describe("只读查询链路：无客户端 read_scope 阻断、无 XML 污染�
       });
       expect(first.warnings.join(" ")).toContain("--page 2 查询下一页");
       expect(first.next_command).toBe(
-        "ztcli my tasks --page 2 --limit 1 --role openedBy --status doing --project 11 --fields id,status --no-refresh -o json",
+        'ztcli my tasks --page 2 --limit 1 --role openedBy --status doing --project 11 --fields "id,status" --no-refresh -o json',
       );
       expect(list).toHaveBeenCalledTimes(1);
       const last = metadata("ztcli my tasks");
@@ -880,6 +880,34 @@ describe("只读查询链路：无客户端 read_scope 阻断、无 XML 污染�
     }
   });
 
+  it("工时探测校验集合内容，区分空集合、接口缺失、无法确认和跨站跳转", async () => {
+    // resetModules 后让 Reader 和懒加载的工时解析器共用同一个 CliError。
+    const { Reader } = await import("@ztcli/protocol-read");
+    const reader = new Reader(config, "sid-1");
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    try {
+      for (const [response, expected] of [
+        [Response.json({ status: "success", data: { efforts: [] } }), true],
+        [Response.json({ status: "success", data: { tasks: [] } }), null],
+        [Response.json({ status: "success", data: { efforts: [{ id: "bad" }] } }), null],
+        [new Response(""), false],
+        [new Response("", { status: 403 }), null],
+      ] as const) {
+        request.mockResolvedValueOnce(response);
+        expect(await reader.probeCapabilities()).toEqual({ effort_module: expected });
+      }
+      request.mockRejectedValueOnce(new Error("网络中断"));
+      expect(await reader.probeCapabilities()).toEqual({ effort_module: null });
+      request.mockResolvedValueOnce(Response.redirect("https://elsewhere.invalid/"));
+      await expect(reader.probeCapabilities()).rejects.toMatchObject({
+        code: "SECURITY_CROSS_ORIGIN_REDIRECT",
+      });
+    } finally {
+      await reader.close();
+    }
+  });
+
   it("个人工时保留关联单号，服务端缺少工时能力时不会误报空列表", async () => {
     const data = JSON.stringify({
       type: "all",
@@ -1233,5 +1261,145 @@ describe("只读查询链路：无客户端 read_scope 阻断、无 XML 污染�
     } finally {
       await reader.close();
     }
+  });
+
+  it("--fields 报错包含非法字段列表、完整允许字段与别名建议", async () => {
+    const reader = new Reader(config, "sid-1");
+    try {
+      await expect(
+        query(
+          reader,
+          config,
+          metadata("ztcli my tasks"),
+          "my tasks",
+          [],
+          { fields: "id,pri,assignedTo,assignedTo" },
+          "json",
+        ),
+      ).rejects.toMatchObject({
+        code: "INVALID_ARGUMENT",
+        message: expect.stringContaining("assignedTo -> assigned_to"),
+        details: {
+          invalid_fields: ["pri", "assignedTo"],
+          allowed_fields: expect.arrayContaining(["id", "title", "priority", "assigned_to"]),
+        },
+      });
+
+      await expect(
+        query(
+          reader,
+          config,
+          metadata("ztcli task view"),
+          "task view",
+          ["1001"],
+          { fields: "id,desc,name" },
+          "json",
+        ),
+      ).rejects.toMatchObject({
+        code: "INVALID_ARGUMENT",
+        message: expect.stringContaining("desc -> description"),
+        details: {
+          invalid_fields: ["desc", "name"],
+          allowed_fields: expect.arrayContaining(["id", "title", "description", "children"]),
+        },
+      });
+    } finally {
+      await reader.close();
+    }
+  });
+});
+
+describe("仓库只读配置展示与多客户端 Skill 扫描导出", () => {
+  it("showConfig 展示有效 .ztcli.json 覆盖项，损坏时仅记录告警不阻断", async () => {
+    const fakeHome = join(workDir, "home-repo-cfg");
+    const repoDir = join(workDir, "repo-cfg-show");
+    await mkdir(fakeHome, { recursive: true });
+    await mkdir(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repoDir, windowsHide: true });
+
+    vi.resetModules();
+    vi.doMock("node:os", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:os")>();
+      return { ...actual, homedir: () => fakeHome };
+    });
+
+    const { showConfig, setConfigValue } = await import("../../apps/ztcli/src/config-cmd.js");
+    const prevCwd = process.cwd();
+    process.chdir(repoDir);
+    try {
+      await setConfigValue("base_url", "http://intranet.local/zentao");
+      await writeFile(
+        join(repoDir, ".ztcli.json"),
+        JSON.stringify({ default_project: 11, default_product: 8 }),
+      );
+      const valid = await showConfig();
+      expect(valid.warnings).toEqual([]);
+      expect(valid.repo_config).toMatchObject({ default_project: 11, default_product: 8 });
+      expect(valid.text).toContain("default_project=11");
+      expect(valid.text).toContain("default_product=8");
+
+      await writeFile(join(repoDir, ".ztcli.json"), "{broken");
+      const broken = await showConfig();
+      expect(broken.initialized).toBe(true);
+      expect(broken.repo_config).toBeNull();
+      expect(broken.warnings).toHaveLength(1);
+      expect(broken.warnings[0]).toContain(".ztcli.json");
+    } finally {
+      process.chdir(prevCwd);
+    }
+  });
+
+  it("配套 Skill 支持最低版本及同主版本内更高的 CLI", async () => {
+    const { evaluateInstalledSkill, skillManifest } = await import("../../apps/ztcli/src/skill.js");
+    const manifest = await skillManifest();
+    expect(evaluateInstalledSkill(manifest, "1.0.1").compatible).toBe(false);
+    expect(evaluateInstalledSkill(manifest, "1.0.2").compatible).toBe(true);
+    expect(evaluateInstalledSkill(manifest, "1.1.0").compatible).toBe(true);
+    expect(evaluateInstalledSkill(manifest, "2.0.0").compatible).toBe(false);
+  });
+
+  it("扫描用户级与工作区多客户端 Skill 并去重", async () => {
+    const fakeHome = join(workDir, "home-skill");
+    const repoDir = join(workDir, "repo-skill");
+    await mkdir(fakeHome, { recursive: true });
+    await mkdir(repoDir, { recursive: true });
+
+    vi.resetModules();
+    vi.doMock("node:os", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:os")>();
+      return { ...actual, homedir: () => fakeHome };
+    });
+
+    const { exportSkill, scanInstalledSkills } = await import("../../apps/ztcli/src/local.js");
+    await expect(exportSkill({ target: "gemini" })).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+    });
+    await exportSkill({ target: "agents" });
+
+    // 在工作区下同步导出 .claude / .cursor / .codex，验证多目录扫描与去重
+    const wsClaude = join(repoDir, ".claude", "skills", "zentao-legacy-cli");
+    const wsCursor = join(repoDir, ".cursor", "skills", "zentao-legacy-cli");
+    const wsCodex = join(repoDir, ".codex", "skills", "zentao-legacy-cli");
+    await exportSkill({ to: wsClaude });
+    await exportSkill({ to: wsCursor });
+    await exportSkill({ to: wsCodex });
+
+    const scanned = await scanInstalledSkills(repoDir);
+    const targets = scanned.map((item) => item.target);
+    expect(targets).toEqual(
+      expect.arrayContaining(["agents", "workspace_claude", "workspace_cursor", "workspace_codex"]),
+    );
+    expect(scanned.every((item) => item.compatible)).toBe(true);
+
+    // 当 cwd === fakeHome 时，用户级与工作区级指向同一路径应被去重
+    await exportSkill({ target: "claude" });
+    const deduped = await scanInstalledSkills(fakeHome);
+    const claudePaths = deduped.filter((item) =>
+      item.path
+        .toLowerCase()
+        .endsWith(join(".claude", "skills", "zentao-legacy-cli").toLowerCase()),
+    );
+    expect(claudePaths).toHaveLength(1);
+    expect(claudePaths[0]?.target).toBe("claude");
   });
 });

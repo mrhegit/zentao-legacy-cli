@@ -81,8 +81,8 @@ async function resolveCreatedIds(
         break;
     }
   } catch (error) {
-    if (error instanceof CliError) unknownCreation("readback_failed");
-    throw error;
+    if (error instanceof CliError && error.code === "WRITE_RESULT_UNKNOWN") throw error;
+    unknownCreation("readback_failed");
   }
 
   const ids = expected.map(({ title, assigned_to, estimate }, i) => {
@@ -196,7 +196,16 @@ export async function executeWrite(
     beforeId = items.reduce((highest, item) => Math.max(highest, item.id), 0);
   }
   const uidValue = images ? randomBytes(8).toString("hex") : resolveUidValue(plan.formProbe);
-  const post = { config, refererPath: plan.refererPath, getSid };
+  const sharedDispatcher =
+    typeof reader.getSharedDispatcher === "function"
+      ? await reader.getSharedDispatcher()
+      : undefined;
+  const post = {
+    config,
+    refererPath: plan.refererPath,
+    getSid,
+    ...(sharedDispatcher ? { dispatcher: sharedDispatcher } : {}),
+  };
   let inspection: WriteResponseInspection;
   let createdIds: number[] = [];
   const uploaded: string[] = [];

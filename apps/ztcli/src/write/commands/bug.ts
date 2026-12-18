@@ -1,6 +1,5 @@
 import { repoConfig } from "@ztcli/cli-shared";
-import { CliError } from "@ztcli/domain";
-import { checkId } from "@ztcli/protocol-read";
+import { CliError, checkId } from "@ztcli/domain";
 import type { RichTextMode } from "@ztcli/protocol-write";
 import type { Command } from "commander";
 import {
@@ -22,7 +21,6 @@ import {
   resolveEntityId,
   resolveFreeText,
 } from "../parse.js";
-import { loadOptionalSpec, pickSpecField, pickSpecString } from "../spec.js";
 import type { WriteRunner } from "../types.js";
 
 const BUG_EDIT_KNOWN_SPEC_KEYS = new Set([
@@ -189,6 +187,7 @@ export function registerBugWriteCommands(bugGroup: Command, runWrite: WriteRunne
       .option("--from-draft <path>", "从 ztcli draft 生成的草稿文件读取缺陷规格"),
     "bug create",
     async ({ opts }) => {
+      const { loadOptionalSpec, pickSpecField, pickSpecString } = await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "bug");
       const specFields = spec?.fields;
       const repoCfg = repoConfig();
@@ -358,6 +357,7 @@ export function registerBugWriteCommands(bugGroup: Command, runWrite: WriteRunne
       .option("--spec-stdin", "从标准输入读取编辑字段"),
     "bug edit",
     async ({ meta, args, opts }) => {
+      const { loadOptionalSpec, pickSpecField, pickSpecString } = await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "bug");
       const specFields = spec?.fields;
       const rawBodyFormat =

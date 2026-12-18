@@ -3,6 +3,7 @@ import type { IncomingMessage, RequestListener, ServerResponse } from "node:http
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { failure, metadata } from "@ztcli/cli-shared";
 import { CliError } from "@ztcli/domain";
 import { Reader } from "@ztcli/protocol-read";
 import {
@@ -1763,5 +1764,47 @@ describe("传输层安全底线、附件上传与未知必填字段降级", () =
     });
     expect(res.http_status).toBe(200);
     expect(res.warnings.some((w) => w.includes("custom_approval_no"))).toBe(true);
+  });
+
+  it("resolveCreatedIds 遇到非 CliError 异常时统一归口 WRITE_RESULT_UNKNOWN（退出码 8）", async () => {
+    mock.reset({ profile: "oss125" });
+    const config = makeConfig();
+    const reader = new Reader(config, SID);
+    const originalList = reader.list.bind(reader);
+    let callCount = 0;
+    reader.list = async (...args) => {
+      callCount += 1;
+      if (callCount >= 2) {
+        throw new TypeError("unexpected non-CliError during resolveCreatedIds");
+      }
+      return originalList(...args);
+    };
+    try {
+      const err = await expectCliError(
+        executeWrite(
+          config,
+          "demo",
+          () => SID,
+          reader,
+          {
+            action: "task.create",
+            entity_type: "task",
+            project_id: 11,
+            name: "回查触发非CliError异常任务",
+            type: "devel",
+          },
+          { workspaceDir },
+        ),
+        "WRITE_RESULT_UNKNOWN",
+      );
+      expect(err.exitCode).toBe(8);
+      const { exit, envelope } = failure(metadata("ztcli task create", "write"), err);
+      expect(exit).toBe(8);
+      expect(envelope.error.code).toBe("WRITE_RESULT_UNKNOWN");
+      expect(envelope.error.retryable).toBe(false);
+      expect(envelope.error.requires_human).toBe(true);
+    } finally {
+      await reader.close();
+    }
   });
 });

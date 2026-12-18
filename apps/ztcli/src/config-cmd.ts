@@ -24,10 +24,38 @@ export const VALID_OUTPUT_FORMATS: ReadonlySet<string> = new Set([
 ]);
 export const VALID_WRITE_OUTPUT_FORMATS: ReadonlySet<string> = new Set(["json", "text"]);
 
+export type RepoConfigData = ReturnType<typeof repoConfig>;
+
+export type SafeRepoConfigResult = {
+  repo_config: RepoConfigData | null;
+  warning?: string;
+};
+
+const REPO_OVERRIDE_KEYS = [
+  "base_url",
+  "default_project",
+  "default_product",
+  "default_module",
+  "default_build",
+  "default_task_type",
+  "default_output",
+] as const;
+
+export function readRepoConfigSafe(): SafeRepoConfigResult {
+  try {
+    return { repo_config: repoConfig() };
+  } catch (error) {
+    const message = error instanceof CliError ? error.message : "仓库根目录 .ztcli.json 读取失败";
+    return { repo_config: null, warning: `${message}，已忽略仓库配置` };
+  }
+}
+
 // 输出格式优先级：CLI --output > .ztcli.json default_output > ~/.config/ztcli/config.json default_output > "json"。
+// 传入 preloadedRepo（含 null）时复用已安全读取的仓库配置，避免重复调用 git 或在诊断命令中被损坏配置阻断。
 export function resolveOutputFormat(
   cliOutput: string | undefined,
   configDefaultOutput?: OutputFormat,
+  preloadedRepo?: RepoConfigData | null,
 ): OutputFormat {
   if (cliOutput !== undefined) {
     if (!VALID_OUTPUT_FORMATS.has(cliOutput)) {
@@ -35,7 +63,8 @@ export function resolveOutputFormat(
     }
     return cliOutput as OutputFormat;
   }
-  return repoConfig().default_output ?? configDefaultOutput ?? "json";
+  const repo = preloadedRepo !== undefined ? preloadedRepo : repoConfig();
+  return repo?.default_output ?? configDefaultOutput ?? "json";
 }
 
 // 写命令仅支持 json 或 text：显式传入非写格式报 INVALID_ARGUMENT；未显式传参时若配置/仓库为非写格式则回退 json。
@@ -100,15 +129,33 @@ export async function showConfig(): Promise<{
   config_path: string;
   initialized: boolean;
   config: Config | null;
+  repo_config: RepoConfigData | null;
+  warnings: string[];
   text: string;
 }> {
   const config = await loadConfigOptional();
+  const { repo_config, warning } = readRepoConfigSafe();
+  const warnings = warning ? [warning] : [];
+  const repoOverrides = repo_config
+    ? REPO_OVERRIDE_KEYS.flatMap((key) =>
+        repo_config[key] !== undefined ? [`${key}=${String(repo_config[key])}`] : [],
+      )
+    : [];
+  const repoLine = repoOverrides.length
+    ? `仓库配置（.ztcli.json，只读）：${repoOverrides.join(", ")}`
+    : null;
   if (!config) {
+    const lines = [
+      `尚未初始化配置文件（${configPath}），请运行 ztcli auth login 或 ztcli config set base_url <url>`,
+      ...(repoLine ? [repoLine] : []),
+    ];
     return {
       config_path: configPath,
       initialized: false,
       config: null,
-      text: `尚未初始化配置文件（${configPath}），请运行 ztcli auth login 或 ztcli config set base_url <url>`,
+      repo_config,
+      warnings,
+      text: lines.join("\n"),
     };
   }
   const lines = [
@@ -124,11 +171,14 @@ export async function showConfig(): Promise<{
     `allowed_projects: ${config.allowed_projects.length ? config.allowed_projects.join(",") : "(不限)"}`,
     `allow_insecure_tls: ${config.allow_insecure_tls}`,
     `session_store: ${config.session_store ?? "keyring"}`,
+    ...(repoLine ? [repoLine] : []),
   ];
   return {
     config_path: configPath,
     initialized: true,
     config,
+    repo_config,
+    warnings,
     text: lines.join("\n"),
   };
 }

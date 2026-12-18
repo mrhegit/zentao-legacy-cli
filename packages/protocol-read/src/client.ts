@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { CliError, type EntityKind } from "@ztcli/domain";
+import { CliError, checkId, type EntityKind } from "@ztcli/domain";
 import {
   buildSiteUrl,
   type Config,
@@ -8,21 +8,31 @@ import {
   stripBasePath,
 } from "@ztcli/security";
 import type { Dispatcher } from "undici";
-import { type FormProbe, parseForm } from "./probe.js";
-import { normalizeResponse } from "./wire.js";
+import type { FormProbe } from "./probe.js";
+import { HtmlParserRequiredError, normalizeJsonFast } from "./wire-json.js";
+
+export { checkId };
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const STREAM_HEADERS_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 const HTML_SNIFF_BYTES = 64 * 1024;
 
-export function checkId(value: unknown): number {
-  if (
-    (typeof value !== "string" && typeof value !== "number") ||
-    !/^[1-9]\d{0,9}$/.test(String(value))
-  )
-    throw new CliError("INVALID_ARGUMENT", "单号必须是 1 至 10 位正整数");
-  return Number(value);
+// 纯 JSON 响应走零 cheerio 快路径；仅在收到 HTML/脚本页或含标签错误提示时按需加载完整解析器。
+async function normalizeWire(
+  body: string,
+  format: "json" | "html" = "json",
+  probeAction?: string,
+): Promise<unknown> {
+  if (format === "json") {
+    try {
+      return normalizeJsonFast(body);
+    } catch (error) {
+      if (!(error instanceof HtmlParserRequiredError)) throw error;
+    }
+  }
+  const { normalizeResponse } = await import("./wire.js");
+  return normalizeResponse(body, format, probeAction);
 }
 
 export function checkKind(value: string): EntityKind {
@@ -367,7 +377,11 @@ function checkStatus(response: Response, baseUrl: string, estimateTaskId?: numbe
       throw new CliError(
         "CAPABILITY_UNSUPPORTED",
         `当前禅道实例使用日志工时，请改用 effort add --task ${estimateTaskId}`,
-        { entity_type: "task", suggested_action: "effort.add" },
+        {
+          entity_type: "task",
+          suggested_action: "effort.add",
+          remediation: `请改用 ztcli effort add --task ${estimateTaskId} --hours <小时> --left <剩余> --work "<内容>"`,
+        },
       );
     }
     throw new CliError("PROTOCOL_PARSE_ERROR", "拒绝未预期的页面跳转");
@@ -419,7 +433,7 @@ export async function login(config: Config, account: string, password: string) {
     });
     checkStatus(response, config.base_url);
     const text = (await receive(response, 1024 * 1024)).toString();
-    normalizeResponse(text);
+    await normalizeWire(text);
     const result = JSON.parse(text);
     const sid = response.headers
       .getSetCookie()
@@ -474,6 +488,10 @@ export class Reader {
 
   get sessionRefreshed(): boolean {
     return this.#sessionRefreshed;
+  }
+
+  async getSharedDispatcher(): Promise<Dispatcher | undefined> {
+    return this.#getDispatcher();
   }
 
   async #getDispatcher(): Promise<Dispatcher | undefined> {
@@ -593,7 +611,7 @@ export class Reader {
     field: "project" | "product" = "project",
   ): Promise<unknown> {
     const payload = await this.#withAutoRefresh(async () =>
-      normalizeResponse((await this.#get(path)).bytes.toString()),
+      normalizeWire((await this.#get(path)).bytes.toString()),
     );
     if (containerId !== undefined) {
       const root = payload as {
@@ -618,7 +636,7 @@ export class Reader {
     const path = detailPath(kind, id);
     if (kind === "build") {
       return this.#withAutoRefresh(async () =>
-        normalizeResponse((await this.#get(path)).bytes.toString(), "html", "view"),
+        normalizeWire((await this.#get(path)).bytes.toString(), "html", "view"),
       );
     }
     return this.#getJson(path);
@@ -649,12 +667,12 @@ export class Reader {
     // 企业版工时表单提供明细，缺失时仅任务能再从登记页读取。
     return this.#withAutoRefresh(async () => {
       const text = await this.#effortText(`/effort-createForObject-${kind}-${id}.json`);
-      if (text) return normalizeResponse(text);
+      if (text) return normalizeWire(text);
       if (kind === "bug")
         throw new CliError("CAPABILITY_UNSUPPORTED", "当前禅道未提供缺陷工时明细");
       const estimates = await this.#effortText(`/task-recordEstimate-${id}.json`, id);
       if (!estimates) throw new CliError("CAPABILITY_UNSUPPORTED", "当前禅道未提供任务工时明细");
-      return normalizeResponse(estimates);
+      return normalizeWire(estimates);
     });
   }
 
@@ -662,7 +680,7 @@ export class Reader {
     return this.#withAutoRefresh(async () => {
       const text = await this.#effortText(myEffortsPath(limit, page));
       if (!text) throw new CliError("CAPABILITY_UNSUPPORTED", "当前禅道未提供个人工时接口");
-      return normalizeResponse(text);
+      return normalizeWire(text);
     });
   }
 
@@ -703,10 +721,33 @@ export class Reader {
     }
   }
 
+  // 主检查已核验会话，可选探测只复用当前会话，不能触发重登或清理凭据。
+  async probeCapabilities(): Promise<{ effort_module: boolean | null }> {
+    try {
+      const text = await this.#effortText(myEffortsPath(1, 1));
+      if (!text) return { effort_module: false };
+      const payload = await normalizeWire(text);
+      const { parseMyEfforts } = await import("./entities.js");
+      parseMyEfforts(payload, 1);
+      return { effort_module: true };
+    } catch (error) {
+      if (
+        error instanceof CliError &&
+        (error.exitCode === 7 ||
+          error.code === "FORBIDDEN" ||
+          error.code === "PROTOCOL_PARSE_ERROR" ||
+          error.code === "VALIDATION_ERROR")
+      ) {
+        return { effort_module: null };
+      }
+      throw error;
+    }
+  }
+
   async logout() {
     try {
       const text = (await this.#get("/user-logout.json")).bytes.toString();
-      normalizeResponse(text);
+      await normalizeWire(text);
       const result = JSON.parse(text);
       return result.status === "success" || result.result === "success";
     } catch (error) {
@@ -748,7 +789,8 @@ export class Reader {
         );
         const html = bytes.toString();
         if (status !== 200 || bytes.length > 0) emptyEffort = false;
-        normalizeResponse(html, "html", action);
+        await normalizeWire(html, "html", action);
+        const { parseForm } = await import("./probe.js");
         const form = parseForm(html, {
           module,
           action,
@@ -781,7 +823,7 @@ export class Reader {
     return this.#withAutoRefresh(async () => {
       const result = await this.#get(path, maxBytes);
       if (result.headers.get("content-type")?.toLowerCase().includes("text/html")) {
-        normalizeResponse(result.bytes.toString(), "html");
+        await normalizeWire(result.bytes.toString(), "html");
       }
       return { bytes: result.bytes, headers: result.headers };
     });
@@ -826,7 +868,7 @@ export class Reader {
           .subarray(0, HTML_SNIFF_BYTES)
           .toString("utf8");
         try {
-          normalizeResponse(preview, "html");
+          await normalizeWire(preview, "html");
         } catch (error) {
           await reader.cancel().catch(() => {});
           throw error;

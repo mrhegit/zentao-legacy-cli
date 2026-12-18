@@ -10,6 +10,8 @@ import {
 } from "@ztcli/security";
 import type { LoadedAttachment } from "./attachments.js";
 
+type SafeDispatcher = NonNullable<Awaited<ReturnType<typeof createSafeDispatcher>>>;
+
 const WRITE_POST_TIMEOUT_MS = 15_000;
 const WRITE_MULTIPART_TIMEOUT_MS = 120_000;
 const MAX_WRITE_RESPONSE_BYTES = 20 * 1024 * 1024;
@@ -39,6 +41,7 @@ export type SendWritePostOptions = {
   fileFieldName?: string | undefined;
   expectedEntityType?: EntityKind | undefined;
   expectedEntityId?: number | undefined;
+  dispatcher?: SafeDispatcher | undefined;
 };
 
 // 无 action 的表单提交到当前页面。显式地址必须与预检所用的单据、项目或产品一致。
@@ -434,7 +437,8 @@ export function inspectWriteResponse(
 export async function sendWritePost(
   options: SendWritePostOptions,
 ): Promise<WriteResponseInspection> {
-  const dispatcher = await createSafeDispatcher(options.config);
+  const ownsDispatcher = !options.dispatcher;
+  const dispatcher = options.dispatcher ?? (await createSafeDispatcher(options.config));
   const attachments = options.attachments ?? [];
   const useMultipart = Boolean(options.forceMultipart) || attachments.length > 0;
   const refererUrl = buildSiteUrl(options.config.base_url, options.refererPath);
@@ -519,6 +523,8 @@ export async function sendWritePost(
       { retryable: false, requires_human: true },
     );
   } finally {
-    await dispatcher?.destroy();
+    if (ownsDispatcher) {
+      await dispatcher?.destroy();
+    }
   }
 }

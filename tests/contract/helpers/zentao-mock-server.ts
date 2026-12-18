@@ -445,6 +445,7 @@ function matchesPattern(pattern: string | RegExp, path: string): boolean {
 }
 
 export class ZenTaoMockServer {
+  expireOnMyEfforts = false;
   #server: Server;
   #port = 0;
   #profile: MockProfile;
@@ -600,6 +601,7 @@ export class ZenTaoMockServer {
   }
 
   reset(options?: MockServerOptions): void {
+    this.expireOnMyEfforts = false;
     if (options?.profile !== undefined) this.#profile = options.profile;
     this.#responseMode = options?.responseMode ?? "ajax_json";
     this.#responseOptions = options?.responseOptions ?? {};
@@ -1958,7 +1960,11 @@ export class ZenTaoMockServer {
       return;
     }
 
-    if (pathname === "/my-effort-all-date_desc-0-20-1.json") {
+    if (/^\/my-effort-all-date_desc-0-\d+-1\.json$/.test(pathname)) {
+      if (this.expireOnMyEfforts) {
+        this.#sendHtml(res, "", 401);
+        return;
+      }
       if (this.#profile === "oss125") {
         this.#sendHtml(res, "<h1>404 Not Found</h1>", 404);
         return;

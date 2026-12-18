@@ -218,13 +218,20 @@ export const effortAddHandler: WriteActionHandler<EffortAddWriteInput> = {
               throw new CliError(
                 "CAPABILITY_UNSUPPORTED",
                 "当前禅道实例未提供企业版日志工时表单，任务工时登记请改用 task estimate 命令",
-                { entity_type: input.entity_type, suggested_action: "task.estimate" },
+                {
+                  entity_type: input.entity_type,
+                  suggested_action: "task.estimate",
+                  remediation: `请改用 ztcli task estimate ${entityId} --hours <小时> --left <剩余> --work "<内容>"`,
+                },
               );
             }
             throw new CliError(
               "CAPABILITY_UNSUPPORTED",
               "当前禅道实例未提供企业版日志工时表单，不支持为缺陷登记日志工时",
-              { entity_type: input.entity_type },
+              {
+                entity_type: input.entity_type,
+                remediation: `开源版禅道不支持缺陷日志工时，可改用 ztcli comment bug ${entityId} 添加工作记录`,
+              },
             );
           }
           throw error;

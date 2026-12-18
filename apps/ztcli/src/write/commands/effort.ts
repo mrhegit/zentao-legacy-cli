@@ -1,5 +1,4 @@
-import { CliError } from "@ztcli/domain";
-import { checkId } from "@ztcli/protocol-read";
+import { CliError, checkId } from "@ztcli/domain";
 import type { Command } from "commander";
 import {
   bindWriteCommand,

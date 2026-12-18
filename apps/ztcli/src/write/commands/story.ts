@@ -19,12 +19,6 @@ import {
   resolveEntityId,
   resolveFreeText,
 } from "../parse.js";
-import {
-  extractStorySectionsFromMarkdown,
-  loadOptionalSpec,
-  pickSpecField,
-  pickSpecString,
-} from "../spec.js";
 import type { WriteRunner } from "../types.js";
 
 const VALID_REVIEW_RESULTS = new Set(["pass", "revert", "clarify", "reject"]);
@@ -59,6 +53,8 @@ export function registerStoryWriteCommands(storyGroup: Command, runWrite: WriteR
       .option("--from-draft <path>", "从 ztcli draft story 生成的草稿文件读取"),
     "story create",
     async ({ opts }) => {
+      const { extractStorySectionsFromMarkdown, loadOptionalSpec, pickSpecField, pickSpecString } =
+        await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "story");
       const specFields = spec?.fields;
       const repoCfg = repoConfig();
@@ -193,6 +189,8 @@ export function registerStoryWriteCommands(storyGroup: Command, runWrite: WriteR
       .option("--from-draft <path>", "从 ztcli draft story --id 生成的草稿文件读取"),
     "story change",
     async ({ meta, args, opts }) => {
+      const { extractStorySectionsFromMarkdown, loadOptionalSpec, pickSpecField, pickSpecString } =
+        await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "story_change");
       const specFields = spec?.fields;
       const entityId = resolveEntityId("story", args[0], opts.id, meta, specFields?.id);
@@ -320,6 +318,7 @@ export function registerStoryWriteCommands(storyGroup: Command, runWrite: WriteR
       .option("--from-draft <path>", "从 ztcli draft story --review 生成的草稿文件读取"),
     "story review",
     async ({ meta, args, opts }) => {
+      const { loadOptionalSpec, pickSpecField, pickSpecString } = await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "story_review");
       const specFields = spec?.fields;
       const entityId = resolveEntityId("story", args[0], opts.id, meta, specFields?.id);

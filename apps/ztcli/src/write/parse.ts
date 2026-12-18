@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { inferId } from "@ztcli/cli-shared";
-import { CliError, type EntityKind } from "@ztcli/domain";
-import { checkId } from "@ztcli/protocol-read";
+import { CliError, checkId, type EntityKind } from "@ztcli/domain";
 import type { WriteAttachmentInput, WriteCommandInput } from "@ztcli/protocol-write";
 import { assertSafeLocalFilePath } from "@ztcli/security";
 import type { Command } from "commander";

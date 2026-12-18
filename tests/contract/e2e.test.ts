@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { shouldQuietAutoReloginSuccess } from "../../apps/ztcli/src/auth.js";
 import { inspectBundledSkill, skillManifest } from "../../apps/ztcli/src/local.js";
+import { parseZenTaoItemUrl, resolveEntityViewTarget } from "../../apps/ztcli/src/url.js";
 import { startZenTaoMockServer, type ZenTaoMockServer } from "./helpers/zentao-mock-server.js";
 
 const cli = resolve("apps/ztcli/dist/ztcli.mjs");
@@ -22,6 +24,7 @@ type RunOptions = {
   stdin?: string;
   keyringFail?: boolean;
   credentialReadOnly?: boolean;
+  sessionReadOnly?: boolean;
   expectJson?: boolean;
   cwd?: string;
 };
@@ -64,6 +67,7 @@ async function runCli(args: string[], options: RunOptions = {}) {
           ZTCLI_E2E_KEYRING_FILE: keyringFile,
           ZTCLI_E2E_KEYRING_FAIL: keyringFail ? "1" : "0",
           ZTCLI_E2E_CREDENTIAL_READ_ONLY: options.credentialReadOnly ? "1" : "0",
+          ZTCLI_E2E_SESSION_READ_ONLY: options.sessionReadOnly ? "1" : "0",
         },
       });
       let stdout = "";
@@ -121,7 +125,9 @@ export class Entry {
   constructor(service, name) {
     this.service = service;
     this.name = name;
-    this.readOnly = service === "ztcli.credential.v1" && process.env.ZTCLI_E2E_CREDENTIAL_READ_ONLY === "1";
+    this.readOnly =
+      (service === "ztcli.credential.v1" && process.env.ZTCLI_E2E_CREDENTIAL_READ_ONLY === "1") ||
+      (service === "ztcli.session.v1" && process.env.ZTCLI_E2E_SESSION_READ_ONLY === "1");
   }
   getPassword() {
     if (shouldFail()) throw new Error("keyring unavailable");
@@ -518,12 +524,13 @@ describe("单包 ztcli 端到端全链路（配置、认证、只读、写入、
       stdin: "example-only\n",
     });
 
-    // 1. 服务端要求新 sid，自动重新登录成功
+    // 1. 服务端要求新 sid，自动重新登录成功（JSON/非 TTY 模式静默成功提示，不污染 stderr）
     server.setEnforceSid("sid-e2e-002");
     server.setNextLoginSid("sid-e2e-002");
     const refreshed = await runCli(["my", "tasks"]);
     expect(refreshed.json.ok).toBe(true);
     expect(refreshed.json.meta.session_refreshed).toBe(true);
+    expect(refreshed.stderr).not.toContain("已使用系统凭据库中的密码自动重新登录");
 
     // 2. 服务端失效且密码变更（登录被拒）-> 立即清除已保存密码防锁号
     let rejectLogin = false;
@@ -945,4 +952,379 @@ describe("只读检索与输出裁剪", () => {
     const saved = await readFile(String(result.json.meta.spill_path), "utf8");
     expect(JSON.parse(saved)).toEqual([{ id: 9001, title }]);
   });
+});
+
+describe("诊断能力探测、仓库配置容错与 CAPABILITY_UNSUPPORTED 修复建议", () => {
+  beforeEach(async () => {
+    await runCli(
+      ["auth", "login", "--url", server.baseUrl, "--account", "demo", "--password-stdin"],
+      { stdin: "example-only\n" },
+    );
+    server.clearLogs();
+  });
+
+  it("auth check 与 doctor --online 探测企业版与开源版工时能力，不带 --online 零网络请求", async () => {
+    // 1. 纯本地 doctor 不发送任何 HTTP 请求
+    const localDoctor = await runCli(["doctor"]);
+    expect(localDoctor.json.data).toMatchObject({
+      config_valid: true,
+      repo_config: expect.any(Object),
+    });
+    expect(localDoctor.json.data).not.toHaveProperty("online");
+    expect(server.getLog).toHaveLength(0);
+
+    // 2. 开源版 profile：effort_module === false
+    server.setProfile("oss125");
+    const ossCheck = await runCli(["auth", "check"]);
+    expect(ossCheck.json.data).toMatchObject({
+      online: true,
+      capabilities: { effort_module: false },
+    });
+    const ossText = await runCli(["auth", "check", "-o", "text"], { expectJson: false });
+    expect(ossText.stdout).toContain("站点能力：个人工时接口不可用");
+    const ossDoctor = await runCli(["doctor", "--online"]);
+    expect(ossDoctor.json.data).toMatchObject({
+      online: true,
+      capabilities: { effort_module: false },
+    });
+
+    // 3. 企业版 profile：effort_module === true，文本输出包含能力摘要
+    server.setProfile("biz413");
+    const bizCheckText = await runCli(["auth", "check", "-o", "text"], { expectJson: false });
+    expect(bizCheckText.stdout).toContain("站点能力：支持日志工时");
+    const bizDoctor = await runCli(["doctor", "--online"]);
+    expect(bizDoctor.json.data).toMatchObject({
+      online: true,
+      capabilities: { effort_module: true },
+    });
+
+    // 4. 会话过期时 doctor --online 不崩溃，返回 online: false 与 online_error
+    server.setEnforceSid("sid-expired-check");
+    const expiredDoctor = await runCli(["doctor", "--online", "--no-refresh"]);
+    expect(expiredDoctor.json.ok).toBe(true);
+    expect(expiredDoctor.json.data).toMatchObject({
+      config_valid: true,
+      online: false,
+      capabilities: null,
+      online_error: { code: "SESSION_EXPIRED" },
+    });
+    expect(
+      expiredDoctor.json.meta.warnings.some((w: string) => w.includes("SESSION_EXPIRED")),
+    ).toBe(true);
+  }, 20_000);
+
+  it("任务检查成功后工时探测返回 401，报告会话过期且不触发重登", async () => {
+    server.expireOnMyEfforts = true;
+    const check = await runCli(["auth", "check"], { expectExit: 3 });
+    expect(check.json.error.code).toBe("SESSION_EXPIRED");
+    expect(server.getLog.map((request) => request.pathname)).toEqual([
+      "/my-task-assignedTo-id_desc-0-1-1.json",
+      "/my-effort-all-date_desc-0-1-1.json",
+    ]);
+    const doctor = await runCli(["doctor", "--online", "--no-refresh"]);
+    expect(doctor.json.data).toMatchObject({
+      online: false,
+      online_error: { code: "SESSION_EXPIRED" },
+      capabilities: null,
+      session_present: true,
+      credential_saved: true,
+    });
+  });
+
+  it("doctor 与 config show 面对损坏 .ztcli.json 不崩溃，仅记入告警", async () => {
+    const repoCfgPath = join(homeDir, ".ztcli.json");
+    await writeFile(repoCfgPath, "{invalid-json");
+    try {
+      const doctorRes = await runCli(["doctor"]);
+      expect(doctorRes.json.ok).toBe(true);
+      expect(doctorRes.json.data.repo_config).toBeNull();
+      expect(doctorRes.json.meta.warnings.some((w: string) => w.includes(".ztcli.json"))).toBe(
+        true,
+      );
+
+      const showRes = await runCli(["config", "show"]);
+      expect(showRes.json.ok).toBe(true);
+      expect(showRes.json.data.repo_config).toBeNull();
+      expect(showRes.json.meta.warnings.some((w: string) => w.includes(".ztcli.json"))).toBe(true);
+    } finally {
+      await rm(repoCfgPath, { force: true });
+    }
+  });
+
+  it("CAPABILITY_UNSUPPORTED 返回带目标命令的精准 remediation", async () => {
+    // 企业版调用 task estimate -> 提示 effort add --task 1001
+    server.setProfile("biz413");
+    const estOnBiz = await runCli(
+      ["task", "estimate", "1001", "--hours", "1", "--left", "2", "--work", "开发"],
+      { expectExit: 2 },
+    );
+    expect(estOnBiz.json.error).toMatchObject({
+      code: "CAPABILITY_UNSUPPORTED",
+      remediation: expect.stringContaining("ztcli effort add --task 1001"),
+    });
+
+    // 开源版调用 effort add --task 1001 -> 提示 task estimate 1001
+    server.setProfile("oss125");
+    const effortTaskOnOss = await runCli(
+      ["effort", "add", "--task", "1001", "--hours", "1", "--left", "2", "--work", "开发"],
+      { expectExit: 2 },
+    );
+    expect(effortTaskOnOss.json.error).toMatchObject({
+      code: "CAPABILITY_UNSUPPORTED",
+      remediation: expect.stringContaining("ztcli task estimate 1001"),
+    });
+
+    // 开源版调用 effort add --bug 2001 -> 提示 comment bug 2001
+    const effortBugOnOss = await runCli(
+      ["effort", "add", "--bug", "2001", "--hours", "1", "--work", "排查"],
+      { expectExit: 2 },
+    );
+    expect(effortBugOnOss.json.error).toMatchObject({
+      code: "CAPABILITY_UNSUPPORTED",
+      remediation: expect.stringContaining("ztcli comment bug 2001"),
+    });
+  }, 20_000);
+});
+
+describe("禅道详情 URL 直查与自动重登 stderr 降噪", () => {
+  beforeEach(async () => {
+    await runCli(
+      ["auth", "login", "--url", server.baseUrl, "--account", "demo", "--password-stdin"],
+      { stdin: "example-only\n" },
+    );
+    server.clearLogs();
+  });
+
+  it("parseZenTaoItemUrl 与 resolveEntityViewTarget 覆盖路径形式、子路径、查询参数及跨站/实体不匹配拒绝", () => {
+    const rootBase = "https://zentao.example.internal";
+    const subBase = "https://zentao.example.internal/zentao";
+
+    expect(parseZenTaoItemUrl(`${rootBase}/task-view-1001.html`, rootBase)).toEqual({
+      kind: "task",
+      id: 1001,
+    });
+    expect(
+      parseZenTaoItemUrl(`${rootBase}/bug-view-2001.json?onlybody=yes#history`, rootBase),
+    ).toEqual({
+      kind: "bug",
+      id: 2001,
+    });
+    expect(parseZenTaoItemUrl(`${subBase}/story-view-3001.html`, subBase)).toEqual({
+      kind: "story",
+      id: 3001,
+    });
+    expect(parseZenTaoItemUrl(`${subBase}/index.php?m=task&f=view&taskID=1002`, subBase)).toEqual({
+      kind: "task",
+      id: 1002,
+    });
+    expect(parseZenTaoItemUrl(`${rootBase}/?m=bug&f=view&bugID=2002`, rootBase)).toEqual({
+      kind: "bug",
+      id: 2002,
+    });
+    expect(parseZenTaoItemUrl(`${rootBase}/index.php?m=story&f=view&id=3002`, rootBase)).toEqual({
+      kind: "story",
+      id: 3002,
+    });
+
+    // 跨源与子路径不匹配拒绝（含前缀相似子路径 /zt vs /zt2）
+    expect(() =>
+      parseZenTaoItemUrl("https://other.example.internal/task-view-1001.html", rootBase),
+    ).toThrow(expect.objectContaining({ code: "POLICY_DENIED" }));
+    expect(() => parseZenTaoItemUrl(`${rootBase}/other/task-view-1001.html`, subBase)).toThrow(
+      expect.objectContaining({ code: "POLICY_DENIED" }),
+    );
+    expect(() => parseZenTaoItemUrl(`${rootBase}/zt2/task-view-1.html`, `${rootBase}/zt`)).toThrow(
+      expect.objectContaining({ code: "POLICY_DENIED" }),
+    );
+    expect(() =>
+      parseZenTaoItemUrl("https://user:pass@zentao.example.internal/task-view-1001.html", rootBase),
+    ).toThrow(expect.objectContaining({ code: "POLICY_DENIED" }));
+
+    // 查询参数模式拒绝非 / 与 /index.php 路径
+    expect(() =>
+      parseZenTaoItemUrl(`${rootBase}/other.php?m=task&f=view&taskID=1001`, rootBase),
+    ).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
+    expect(() =>
+      parseZenTaoItemUrl(`${subBase}/api/index.php?m=bug&f=view&bugID=2001`, subBase),
+    ).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
+
+    // 非法单号（0、负数、超长 11 位数字）在路径与查询参数模式下均拒绝
+    for (const badId of ["0", "-1", "12345678901"]) {
+      expect(() => parseZenTaoItemUrl(`${rootBase}/task-view-${badId}.html`, rootBase)).toThrow(
+        expect.objectContaining({ code: "INVALID_ARGUMENT" }),
+      );
+      expect(() =>
+        parseZenTaoItemUrl(`${rootBase}/index.php?m=task&f=view&taskID=${badId}`, rootBase),
+      ).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
+    }
+
+    // 实体不匹配拒绝
+    expect(() =>
+      resolveEntityViewTarget(`${rootBase}/bug-view-2001.html`, "task", rootBase),
+    ).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
+  });
+
+  it("支持 ztcli view <url> 与 task|bug|story view <id_or_url...>（含子路径、混合批量、跨站与实体校验）", async () => {
+    // 1. 顶层 ztcli view <url> 支持 task/bug/story 标准路径与传统查询参数
+    const viaTaskUrl = await runCli(["view", `${server.baseUrl}/task-view-1001.html`, "--brief"]);
+    expect(viaTaskUrl.json.ok).toBe(true);
+    expect(viaTaskUrl.json.meta.command).toBe("ztcli view");
+    expect(viaTaskUrl.json.data).toMatchObject({ id: 1001 });
+
+    const viaBugQuery = await runCli([
+      "view",
+      `${server.baseUrl}/index.php?m=bug&f=view&bugID=2001`,
+      "--fields",
+      "id,status",
+    ]);
+    expect(viaBugQuery.json.data).toEqual({ id: 2001, status: "active" });
+
+    const viaStoryUrl = await runCli([
+      "view",
+      `${server.baseUrl}/story-view-3001.json#spec`,
+      "--brief",
+    ]);
+    expect(viaStoryUrl.json.data).toMatchObject({ id: 3001 });
+
+    // ztcli view 传入需求链接时自动忽略 --full，且所有 view 拒绝 --dry-run
+    const storyWithFull = await runCli([
+      "view",
+      `${server.baseUrl}/story-view-3001.html`,
+      "--full",
+    ]);
+    expect(storyWithFull.json.ok).toBe(true);
+    expect(storyWithFull.json.data).toMatchObject({ id: 3001 });
+
+    const viewDryRun = await runCli(
+      ["view", `${server.baseUrl}/task-view-1001.html`, "--dry-run"],
+      { expectExit: 2 },
+    );
+    expect(viewDryRun.json.error.code).toBe("INVALID_ARGUMENT");
+
+    // 2. task view 支持单条 URL 与混合批量（数字 + URL）
+    const mixedBatch = await runCli([
+      "task",
+      "view",
+      "1001",
+      `${server.baseUrl}/task-view-1002.html`,
+      "--fields",
+      "id",
+    ]);
+    expect(mixedBatch.json.data.items).toMatchObject([{ id: 1001 }, { id: 1002 }]);
+
+    // 重复编号（数字与 URL 指向同一单号）拒绝
+    const dupRes = await runCli(["task", "view", "1001", `${server.baseUrl}/task-view-1001.html`], {
+      expectExit: 2,
+    });
+    expect(dupRes.json.error.code).toBe("INVALID_ARGUMENT");
+
+    // 3. 实体不匹配拒绝且不发请求
+    server.clearLogs();
+    const mismatch = await runCli(["task", "view", `${server.baseUrl}/bug-view-2001.html`], {
+      expectExit: 2,
+    });
+    expect(mismatch.json.error.code).toBe("INVALID_ARGUMENT");
+    expect(mismatch.json.error.message).toContain("bug view 2001");
+    expect(server.getLog).toHaveLength(0);
+
+    // 4. 跨站链接拒绝且不发请求
+    const crossSite = await runCli(["view", "https://evil.example.invalid/task-view-1001.html"], {
+      expectExit: 4,
+    });
+    expect(crossSite.json.error.code).toBe("POLICY_DENIED");
+    expect(server.getLog).toHaveLength(0);
+
+    // 5. ztcli view 传入纯数字给出清晰指引
+    const bareId = await runCli(["view", "1001"], { expectExit: 2 });
+    expect(bareId.json.error.code).toBe("INVALID_ARGUMENT");
+    expect(bareId.json.error.message).toContain("task|bug|story view");
+
+    // 6. 子路径站点直查验证
+    const subProxy = createServer((req, res) => {
+      const reqUrl = req.url ?? "/";
+      if (!reqUrl.startsWith("/zentao/")) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const forwarded = `${server.baseUrl}${reqUrl.slice("/zentao".length)}`;
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", async () => {
+        const upstream = await fetch(forwarded, {
+          method: req.method,
+          headers: {
+            ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
+            ...(req.headers["content-type"]
+              ? { "content-type": String(req.headers["content-type"]) }
+              : {}),
+          },
+          body: chunks.length ? Buffer.concat(chunks) : undefined,
+        });
+        const setCookie = upstream.headers.getSetCookie();
+        if (setCookie.length) res.setHeader("Set-Cookie", setCookie);
+        res.writeHead(upstream.status, {
+          "Content-Type": upstream.headers.get("content-type") ?? "application/json; charset=utf-8",
+        });
+        res.end(Buffer.from(await upstream.arrayBuffer()));
+      });
+    });
+    await new Promise<void>((done) => subProxy.listen(0, "127.0.0.1", done));
+    try {
+      const addr = subProxy.address();
+      if (!addr || typeof addr === "string") throw new Error("subProxy 未启动");
+      const subBaseUrl = `http://127.0.0.1:${addr.port}/zentao`;
+      await runCli(
+        ["auth", "login", "--url", subBaseUrl, "--account", "demo", "--password-stdin"],
+        { stdin: "example-only\n" },
+      );
+      const subView = await runCli(["view", `${subBaseUrl}/task-view-1001.html`, "--fields", "id"]);
+      expect(subView.json.data).toEqual({ id: 1001 });
+
+      const wrongSubPath = await runCli(
+        ["view", `http://127.0.0.1:${addr.port}/other/task-view-1001.html`],
+        { expectExit: 4 },
+      );
+      expect(wrongSubPath.json.error.code).toBe("POLICY_DENIED");
+    } finally {
+      await new Promise<void>((done) => subProxy.close(() => done()));
+    }
+  }, 20_000);
+
+  it("shouldQuietAutoReloginSuccess 判定 JSON/非 TTY 静默，密钥环写入降级告警仍输出至 stderr", async () => {
+    const origIsTTY = process.stderr.isTTY;
+    try {
+      Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+      expect(shouldQuietAutoReloginSuccess("json")).toBe(true);
+      expect(shouldQuietAutoReloginSuccess("raw-json")).toBe(true);
+      expect(shouldQuietAutoReloginSuccess("text")).toBe(false);
+      expect(shouldQuietAutoReloginSuccess("md")).toBe(false);
+
+      Object.defineProperty(process.stderr, "isTTY", { value: false, configurable: true });
+      expect(shouldQuietAutoReloginSuccess("text")).toBe(true);
+      expect(shouldQuietAutoReloginSuccess("md")).toBe(true);
+    } finally {
+      Object.defineProperty(process.stderr, "isTTY", { value: origIsTTY, configurable: true });
+    }
+
+    // 非 TTY 文本模式下自动重登成功也不污染 stderr
+    await rm(join(homeDir, ".config", "ztcli", "run", "relogin-cooldown.json"), { force: true });
+    server.setEnforceSid("sid-e2e-quiet-text");
+    server.setNextLoginSid("sid-e2e-quiet-text");
+    const textRefreshed = await runCli(["task", "view", "1001", "--brief", "-o", "text"], {
+      expectJson: false,
+    });
+    expect(textRefreshed.stdout).toContain("1001");
+    expect(textRefreshed.stderr).not.toContain("已使用系统凭据库中的密码自动重新登录");
+
+    // 当密钥环在保存新会话时降级为 file 模式（sessionReadOnly），降级告警必须仍输出至 stderr
+    await rm(join(homeDir, ".config", "ztcli", "run", "relogin-cooldown.json"), { force: true });
+    server.setEnforceSid("sid-e2e-degraded-file");
+    server.setNextLoginSid("sid-e2e-degraded-file");
+    const degraded = await runCli(["my", "tasks"], { sessionReadOnly: true });
+    expect(degraded.json.ok).toBe(true);
+    expect(degraded.json.meta.session_refreshed).toBe(true);
+    expect(degraded.stderr).toContain("密钥环无法保存新会话");
+    expect(degraded.stderr).not.toContain("已使用系统凭据库中的密码自动重新登录");
+  }, 20_000);
 });

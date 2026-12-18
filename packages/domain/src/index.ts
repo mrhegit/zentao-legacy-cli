@@ -39,3 +39,13 @@ export class CliError extends Error {
     this.exitCode = exitCodes[code];
   }
 }
+
+export function checkId(value: unknown): number {
+  if (
+    (typeof value !== "string" && typeof value !== "number") ||
+    !/^[1-9]\d{0,9}$/.test(String(value))
+  ) {
+    throw new CliError("INVALID_ARGUMENT", "单号必须是 1 至 10 位正整数");
+  }
+  return Number(value);
+}

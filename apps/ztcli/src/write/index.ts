@@ -6,7 +6,6 @@ import { registerStoryWriteCommands } from "./commands/story.js";
 import { registerTaskWriteCommands } from "./commands/task.js";
 import type { WriteRegisterContext } from "./types.js";
 
-export { renderWriteText } from "./render.js";
 export type { WriteInputBuilder, WriteMeta } from "./types.js";
 
 export function registerWriteCommands(ctx: WriteRegisterContext): void {

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { type Meta, repoConfig } from "@ztcli/cli-shared";
 import {
   CliError,
@@ -15,6 +14,7 @@ import {
   checkKind,
   checkListRole,
   checkSummaryFields,
+  createInvalidFieldsError,
   type DirectoryItem,
   type DirectoryKind,
   detailPath,
@@ -22,7 +22,6 @@ import {
   extractFormOptions,
   formPath,
   type ImageEntry,
-  imageTable,
   listPath,
   myEffortsPath,
   type PageInfo,
@@ -40,6 +39,20 @@ import {
   saveStreamAttachment,
 } from "@ztcli/protocol-read";
 import { buildSiteUrl, type Config, sanitize, sanitizeValue } from "@ztcli/security";
+import {
+  buildDetailWarningPrefix,
+  buildImageSections,
+  HTML_TAG_PATTERN,
+  normalizeRawKeys,
+  renderBuildDetailText,
+  renderCaseDetailText,
+  renderDiffText,
+  renderEntityHeaderLines,
+  renderProbeFormText,
+  renderProbeOptionsText,
+  renderRelatedSections,
+  renderTable,
+} from "./read-render.js";
 import { parseAccountFlag, parseDateFlag } from "./write/parse.js";
 
 export type Options = {
@@ -77,43 +90,6 @@ export type Options = {
   entity?: string;
 };
 
-// 仅在包含真实 HTML 标签时走富文本转换，避免误伤含 < / > 的代码差异文本。
-const HTML_TAG_PATTERN =
-  /<\/?(?:a|b|blockquote|br|code|dd|del|div|dl|dt|em|font|h[1-6]|hr|i|iframe|img|ins|li|ol|p|pre|s|script|span|strong|style|sub|sup|table|tbody|td|th|thead|tr|u|ul)(?:\s+[a-zA-Z_:][^<>]*)?\/?>/i;
-
-async function renderDiffText(
-  rawDiff: string,
-  bodyPlain: (source: string, text: string) => Promise<string>,
-): Promise<string> {
-  if (!HTML_TAG_PATTERN.test(rawDiff)) return sanitize(rawDiff);
-  const token = randomUUID().replaceAll("-", "").toUpperCase();
-  const delOpen = `ZTDELOPEN${token}`;
-  const delClose = `ZTDELCLOSE${token}`;
-  const insOpen = `ZTINSOPEN${token}`;
-  const insClose = `ZTINSCLOSE${token}`;
-  const marked = rawDiff
-    .replace(/<\/del>(?=<ins\b)/gi, "</del> ")
-    .replace(/<\/ins>(?=<del\b)/gi, "</ins> ")
-    .replace(
-      /<del\b[^>]*>([\s\S]*?)<\/del>/gi,
-      (_m, inner: string) => `${delOpen}${inner}${delClose}`,
-    )
-    .replace(
-      /<ins\b[^>]*>([\s\S]*?)<\/ins>/gi,
-      (_m, inner: string) => `${insOpen}${inner}${insClose}`,
-    );
-  const rendered = await bodyPlain("history.diff", marked);
-  return rendered
-    .replace(new RegExp(`${delOpen}([\\s\\S]*?)${delClose}`, "g"), (_m, inner: string) => {
-      const trimmed = inner.trim();
-      return trimmed ? `[-${trimmed}]` : "";
-    })
-    .replace(new RegExp(`${insOpen}([\\s\\S]*?)${insClose}`, "g"), (_m, inner: string) => {
-      const trimmed = inner.trim();
-      return trimmed ? `[+${trimmed}]` : "";
-    });
-}
-
 export function checkPositiveInt(value: unknown, flag: string, max = 1_000_000): number {
   const raw = String(value ?? "");
   if (!/^[1-9]\d{0,9}$/.test(raw)) {
@@ -134,25 +110,11 @@ export function checkNonNegativeInt(value: unknown, flag: string, max = 1_000_00
   return parsed;
 }
 
-function renderTable(rows: readonly object[], columns: string[]): string {
-  const lines = rows.map((row) =>
-    columns
-      .map((field) => {
-        const value = Reflect.get(row, field);
-        return sanitize(typeof value === "object" ? JSON.stringify(value) : String(value))
-          .replaceAll("|", "\\|")
-          .replaceAll("\n", " ");
-      })
-      .join(" | "),
-  );
-  return [columns.join(" | "), columns.map(() => "---").join(" | "), ...lines].join("\n");
-}
-
 export function parseReadOptions(action: string, opts: Options, format: string) {
   const [group, sub] = action.split(" ");
   const fields = opts.fields?.split(",").map((field) => field.trim());
-  if (fields?.some((field) => !/^[a-z][a-z_]*$/.test(field))) {
-    throw new CliError("INVALID_ARGUMENT", "参数 --fields 必须为逗号分隔的 snake_case 字段名");
+  if (fields?.some((field) => !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(field))) {
+    throw new CliError("INVALID_ARGUMENT", "参数 --fields 必须为逗号分隔的合法字段名");
   }
   if (opts.brief && (fields || opts.full)) {
     throw new CliError("INVALID_ARGUMENT", "--brief 不能与 --fields 或 --full 同时使用");
@@ -175,18 +137,19 @@ export function parseReadOptions(action: string, opts: Options, format: string) 
     const kind = checkKind(group);
     // 沿用列表的字段校验方式，以解析器的输出为准，不依赖首张单据的实际数据。
     const shape = parseDetail(kind, { [kind]: { id: 1 } });
-    if (
-      fields.some(
-        (field) =>
-          !Object.hasOwn(shape, field) &&
-          field !== "images" &&
-          field !== "related" &&
-          !(kind === "task" && field === "children") &&
-          !(kind !== "story" && (field === "story" || field === "story_version_drift")) &&
-          !(format === "raw-json" && field === "raw"),
-      )
-    )
-      throw new CliError("INVALID_ARGUMENT", "字段必须是详情中的 snake_case 属性");
+    const allowed = [
+      ...Object.keys(shape),
+      "images",
+      "related",
+      ...(kind === "task" ? ["children"] : []),
+      ...(kind !== "story" ? ["story", "story_version_drift"] : []),
+      ...(format === "raw-json" ? ["raw"] : []),
+    ];
+    const allowedSet = new Set(allowed);
+    const invalid = fields.filter((field) => !allowedSet.has(field));
+    if (invalid.length > 0) {
+      throw createInvalidFieldsError(invalid, allowed, "详情");
+    }
   } else if (fields && group !== "effort") checkSummaryFields(fields);
   const historyLimit =
     sub === "history"
@@ -218,7 +181,7 @@ export async function query(
     return cachedDir;
   }
   const rich = { site: baseUrl, dir: ensureCacheDir, images, warnings: meta.warnings };
-  const imageSections = () => (images.length ? ["## 图片清单", imageTable(images)] : []);
+  const imageSections = () => buildImageSections(images);
   // 工时和用例也可能是纯文本，直接解析 HTML 会吞掉 List<User> 这样的类型名。
   const renderContent = (
     value: string,
@@ -302,11 +265,12 @@ export async function query(
       "left",
       "work",
     ];
-    if (
-      group === "effort" &&
-      fields?.some((field) => field !== "images" && !effortColumns.includes(field))
-    ) {
-      throw new CliError("INVALID_ARGUMENT", "指定的字段不在当前工时列表中");
+    if (group === "effort" && fields) {
+      const allowedEffortFields = [...effortColumns, "images"];
+      const invalid = fields.filter((field) => !allowedEffortFields.includes(field));
+      if (invalid.length > 0) {
+        throw createInvalidFieldsError(invalid, allowedEffortFields, "工时列表");
+      }
     }
     const paged =
       effortTarget === undefined &&
@@ -487,9 +451,12 @@ export async function query(
       for (const [key, value] of flags) {
         if (value === undefined) continue;
         const arg = String(value);
-        const quoted = /^[\p{L}\p{N}_.@,-]+$/u.test(arg)
+        // PowerShell 会将未加引号的逗号解析为数组，含逗号的安全值统一加双引号以兼容全平台 Shell。
+        const quoted = /^[\p{L}\p{N}_.@-]+$/u.test(arg)
           ? arg
-          : `'${arg.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
+          : /^[\p{L}\p{N}_.@,-]+$/u.test(arg)
+            ? `"${arg}"`
+            : `'${arg.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
         next += ` --${key} ${quoted}`;
       }
       meta.next_command = next + nextFlags;
@@ -567,20 +534,9 @@ export async function query(
           label: sanitize(o.label),
         })),
       }));
-      const lines = cleanOptions.length
-        ? cleanOptions.map((field) => {
-            const flags = [field.required ? "必填" : "可选", field.multiple ? "多选" : "单选"].join(
-              "，",
-            );
-            const optsText = field.options.length
-              ? field.options.map((o) => `${sanitize(o.value)}(${o.label})`).join(", ")
-              : "无选项";
-            return `- ${sanitize(field.name)} [${field.label}，${flags}]：${optsText}`;
-          })
-        : ["无可枚举下拉或选择字段"];
       return {
         data: cleanOptions,
-        text: `表单 ${module}/${method}${effectiveId ? ` #${effectiveId}` : ""} 可选字段：\n${lines.join("\n")}`,
+        text: renderProbeOptionsText(module, method, effectiveId, cleanOptions),
       };
     }
 
@@ -598,15 +554,9 @@ export async function query(
         };
       }),
     };
-    const fieldSummary = form.fields.length
-      ? form.fields.map((f) => `${f.name}${f.required ? "*" : ""}`).join(", ")
-      : "无";
-    const unknownSummary = form.unknown_required.length
-      ? `；自定义必填字段：${form.unknown_required.join(", ")}`
-      : "";
     return {
       data: safeForm,
-      text: `表单 ${module}/${method}${effectiveId ? ` #${effectiveId}` : ""} 字段：${fieldSummary}${unknownSummary}`,
+      text: renderProbeFormText(module, method, effectiveId, form),
     };
   }
 
@@ -667,15 +617,7 @@ export async function query(
         step.description = await renderContent(step.description, "case.steps.description");
         step.expect = await renderContent(step.expect, "case.steps.expect");
       }
-      const text = asText
-        ? [
-            `# 用例 #${id} ${sanitize(data.title)}（${sanitize(data.status)}）`,
-            data.precondition,
-            "## 测试步骤",
-            renderTable(data.steps, ["id", "description", "expect"]),
-            ...imageSections(),
-          ].join("\n\n")
-        : undefined;
+      const text = asText ? renderCaseDetailText(id, data, images) : undefined;
       return { data: images.length ? { ...data, images } : data, text };
     }
     const data = parseBuild(raw, id);
@@ -683,17 +625,7 @@ export async function query(
       meta.warnings.push("版本详情仅包含部分关联需求或缺陷，请在网页查看完整清单。");
     }
     data.description = await renderContent(data.description, "build.description");
-    const text = asText
-      ? [
-          `# 版本 #${id} ${sanitize(data.name)} ${data.date ?? ""}`,
-          data.description,
-          "## 关联需求",
-          renderTable(data.stories, ["id", "title", "status"]),
-          "## 关联缺陷",
-          renderTable(data.bugs, ["id", "title", "status"]),
-          ...imageSections(),
-        ].join("\n\n")
-      : undefined;
+    const text = asText ? renderBuildDetailText(id, data, images) : undefined;
     return { data: images.length ? { ...data, images } : data, text };
   }
 
@@ -769,22 +701,7 @@ export async function query(
     if (selected("title")) row.title = sanitize(row.title);
     const entityLines: string[] = [];
     if (renderSections) {
-      const assigneeLabel = sanitize(
-        row.assigned_to?.realname || row.assigned_to?.account || "未指派",
-      );
-      const headerMeta =
-        `状态 ${sanitize(row.status)}　指派 ${assigneeLabel}` +
-        (entity === "task" ? `　剩余工时 ${row.left}h` : "");
-      if (isPrimary && format === "table") {
-        entityLines.push(
-          `编号 | 状态 | 标题\n--- | --- | ---\n${row.id} | ${sanitize(row.status)} | ${row.title
-            .replaceAll("|", "\\|")
-            .replaceAll("\n", " ")}`,
-          headerMeta,
-        );
-      } else {
-        entityLines.push(`# ${entity} #${row.id} ${row.title}`, headerMeta);
-      }
+      entityLines.push(...renderEntityHeaderLines(row, entity, isPrimary, format));
     }
 
     async function bodyPlain(source: string, text: string) {
@@ -877,29 +794,13 @@ export async function query(
   await render(item, kind, true);
   if (story && (!projection || projection.includes("story"))) await render(story, "story", false);
 
-  function rawValue(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(rawValue);
-    if (value && typeof value === "object") {
-      return Object.fromEntries(
-        Object.entries(value).map(([key, v]) => [
-          key
-            .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-            .replace(/[^a-zA-Z0-9_]/g, "_")
-            .toLowerCase(),
-          rawValue(v),
-        ]),
-      );
-    }
-    return typeof value === "string" ? sanitize(value) : value;
-  }
-
   const data = {
     ...(sub === "history" ? { id, history: item.history } : item),
     story,
     story_version_drift: drift,
     ...(related && { related }),
     images,
-    ...(raw ? { raw: rawValue(sanitizeValue(payload)) } : {}),
+    ...(raw ? { raw: normalizeRawKeys(sanitizeValue(payload)) } : {}),
   };
   if (projection) {
     const projected = Object.fromEntries(
@@ -909,31 +810,10 @@ export async function query(
   }
   if (!asText) return { data, text: undefined };
   if (related) {
-    const labels = { tasks: "任务", stories: "需求", bugs: "缺陷", cases: "测试用例" };
-    for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
-      if (related[key].length)
-        sections.push(
-          `## 关联${labels[key]}\n\n${renderTable(related[key], ["id", "title", "status"])}`,
-        );
-    }
+    sections.push(...renderRelatedSections(related));
   }
-  const rawImageTable = images.length ? imageTable(images) : "";
-  const warningBlocks: string[] = [];
-  if (drift && story) {
-    const entityLabel = kind === "bug" ? "缺陷" : "任务";
-    warningBlocks.push(
-      `> [!WARNING] 关联需求版本不一致（STORY_VERSION_DRIFT）\n> ${entityLabel} #${item.id} 绑定需求 #${story.id} 的 **v${item.story_version}**，服务端当前最新为 **v${story.version}**。\n> 建议先运行 \`ztcli story history ${story.id} --limit 10\` 核对变更差异后再编码。`,
-    );
-  }
-  for (const warning of meta.warnings) {
-    if (!warning.startsWith("STORY_VERSION_DRIFT")) {
-      warningBlocks.push(`> [!WARNING] ${warning}`);
-    }
-  }
-  const warningPrefix = warningBlocks.length ? `${warningBlocks.join("\n\n")}\n\n` : "";
-  if (rawImageTable) {
-    sections.push("## 图片清单", rawImageTable);
-  }
+  const warningPrefix = buildDetailWarningPrefix(kind, item, story, drift, meta.warnings);
+  sections.push(...imageSections());
   return {
     data,
     text: warningPrefix + sections.join("\n\n"),

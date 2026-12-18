@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type Meta, output } from "@ztcli/cli-shared";
 import { CliError } from "@ztcli/domain";
-import { Reader } from "@ztcli/protocol-read";
+import { Reader } from "@ztcli/protocol-read/client";
 import {
   type Config,
   durationMinutes,
@@ -70,6 +72,7 @@ async function updateState(
   generation: string,
   changes: Partial<KeepAliveState>,
   idleSince?: number,
+  lockTimeoutMs = 15_000,
 ) {
   return withSessionLock(async () => {
     const state = await readKeepAlive();
@@ -80,7 +83,7 @@ async function updateState(
     const updated = { ...state, ...changes };
     await savePrivateJson(keepAlivePath, updated);
     return updated;
-  });
+  }, lockTimeoutMs);
 }
 
 export async function stopKeepAlive(meta?: Meta) {
@@ -121,6 +124,17 @@ async function register(
         await savePrivateJson(keepAlivePath, { ...prior, last_activity_at: now });
         return;
       }
+      const isInteractive = Boolean(process.stdin.isTTY && process.stderr.isTTY);
+      if (mode === "activity") {
+        // 非交互环境或同会话启动阶段已被宿主终止时，跳过自动派生，等待显式启动或下次重新登录恢复。
+        const sameSessionStartTerminated =
+          prior?.site === site &&
+          prior.issued_at === session.issued_at &&
+          prior.stop_reason === "start_terminated";
+        if (!isInteractive || sameSessionStartTerminated) {
+          return;
+        }
+      }
       if (mode === "start" && !current.keep_alive)
         await saveConfig({ ...current, keep_alive: true });
       const foreground = mode === "foreground";
@@ -143,23 +157,29 @@ async function register(
         last_error: null,
       };
       if (!foreground) {
+        // 优先派生独立轻量 worker 入口，缺失时回退到同级主入口或当前执行入口以兼容源码态与旧环境。
+        const currentFile = fileURLToPath(import.meta.url);
+        const currentDir = dirname(currentFile);
+        const dedicatedWorker = join(currentDir, "keep-alive-worker.mjs");
+        const bundledCli = join(currentDir, "ztcli.mjs");
+        const spawnArgs = existsSync(dedicatedWorker)
+          ? [dedicatedWorker, state.generation, mode]
+          : existsSync(bundledCli)
+            ? [bundledCli, "--keep-alive-worker", state.generation, mode]
+            : [process.argv[1] || currentFile, "--keep-alive-worker", state.generation, mode];
         // 子进程在同一把锁下核对登记信息，不能占用调用方的终端和工作目录。
-        const child = spawn(
-          process.execPath,
-          [fileURLToPath(import.meta.url), "--keep-alive-worker", state.generation, mode],
-          {
-            cwd: runDirectory(),
-            windowsHide: true,
-            detached: true,
-            stdio: "ignore",
-          },
-        );
+        const child = spawn(process.execPath, spawnArgs, {
+          cwd: runDirectory(),
+          windowsHide: true,
+          detached: true,
+          stdio: "ignore",
+        });
         await once(child, "spawn");
         child.unref();
         state.pid = child.pid ?? null;
       }
       await savePrivateJson(keepAlivePath, state);
-      if (mode === "activity" && process.stdin.isTTY && process.stderr.isTTY) {
+      if (mode === "activity" && isInteractive) {
         process.stderr.write(
           `已启动后台保活进程（PID ${state.pid}），每 ${intervalMs / 60_000} 分钟检查一次，空闲 ${current.keep_alive_ttl} 后退出。运行 ztcli auth keep-alive stop 可关闭。\n`,
         );
@@ -185,27 +205,40 @@ export async function recordActivity(
 
 export async function runKeepAlive(generation: string, immediate: boolean, interval = intervalMs) {
   if (!generation) throw new CliError("INVALID_ARGUMENT", "缺少保活进程标识");
-  const state = await withSessionLock(async () => {
-    const stored = await readKeepAlive();
-    if (
-      stored?.generation !== generation ||
-      stored.pid !== process.pid ||
-      stored.status === "stopped"
-    )
-      return;
-    if (stored.status === "stopping") {
-      await savePrivateJson(keepAlivePath, {
-        ...stored,
-        status: "stopped",
-        pid: null,
-        stop_reason: "stopped",
-      });
-      return;
-    }
-    stored.status = "running";
-    await savePrivateJson(keepAlivePath, stored);
-    return stored;
-  });
+  let state: KeepAliveState | undefined;
+  try {
+    state = await withSessionLock(async () => {
+      const stored = await readKeepAlive();
+      if (
+        stored?.generation !== generation ||
+        stored.pid !== process.pid ||
+        stored.status === "stopped"
+      )
+        return;
+      if (stored.status === "stopping") {
+        await savePrivateJson(keepAlivePath, {
+          ...stored,
+          status: "stopped",
+          pid: null,
+          stop_reason: "stopped",
+        });
+        return;
+      }
+      stored.status = "running";
+      await savePrivateJson(keepAlivePath, stored);
+      return stored;
+    });
+  } catch (error) {
+    const cliError =
+      error instanceof CliError ? error : new CliError("INTERNAL_ERROR", "保活初始化失败");
+    await updateState(
+      generation,
+      { status: "stopped", pid: null, stop_reason: cliError.code, last_error: cliError.code },
+      undefined,
+      1_000,
+    ).catch(() => {});
+    throw cliError;
+  }
   if (!state) return;
   const controller = new AbortController();
   const interrupt = () => controller.abort();
@@ -349,8 +382,29 @@ export async function handleKeepAlive(
   if (!opts.foreground) {
     if (opts.duration || opts.interval || opts.nonInteractive)
       throw new CliError("INVALID_ARGUMENT", "诊断参数仅用于 --foreground");
-    await register(config, "start");
+    const started = await register(config, "start");
+    if (started) {
+      const deadline = Date.now() + 1_500;
+      while (Date.now() < deadline) {
+        const current = await readKeepAlive().catch(() => null);
+        if (
+          !current ||
+          current.generation !== started.generation ||
+          current.status !== "starting"
+        ) {
+          break;
+        }
+        await delay(50);
+      }
+    }
     const status = await keepAliveStatus({ ...config, keep_alive: true });
+    if (status.status === "stopped") {
+      meta.warnings.push(
+        "后台保活在启动阶段已退出，当前环境可能限制常驻子进程；如需排查请使用 --foreground。",
+      );
+    } else if (status.status === "starting") {
+      meta.warnings.push("后台保活仍在启动中，请稍后运行 ztcli auth status 确认状态。");
+    }
     return output(meta, status, text ? `保活状态：${status.status}` : undefined);
   }
   if (!process.stdin.isTTY && !opts.nonInteractive)

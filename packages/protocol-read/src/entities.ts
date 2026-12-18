@@ -218,11 +218,44 @@ function mapSummary(row: z.output<typeof summary>, dict: z.output<typeof diction
   };
 }
 
+const FIELD_ALIASES: Readonly<Record<string, string>> = {
+  pri: "priority",
+  desc: "description",
+  assignee: "assigned_to",
+  assignedto: "assigned_to",
+  name: "title",
+};
+
+export function createInvalidFieldsError(
+  invalidFields: string[],
+  allowedFields: readonly string[],
+  scopeLabel: string,
+): CliError {
+  const uniqueInvalid = [...new Set(invalidFields)];
+  const hints = uniqueInvalid
+    .map((field) => {
+      const target = FIELD_ALIASES[field.toLowerCase()];
+      return target && allowedFields.includes(target) ? `${field} -> ${target}` : null;
+    })
+    .filter((item): item is string => item !== null);
+  const hintText = hints.length ? `（可能指：${hints.join("，")}）` : "";
+  return new CliError(
+    "INVALID_ARGUMENT",
+    `未知${scopeLabel}字段：${uniqueInvalid.join(", ")}${hintText}；可选字段：${allowedFields.join(", ")}`,
+    {
+      invalid_fields: uniqueInvalid,
+      allowed_fields: [...allowedFields],
+    },
+  );
+}
+
 // 从映射结果校验字段，空列表与非空列表使用相同的字段名。
 export function checkSummaryFields(fields: string[]): void {
   const shape = mapSummary(summary.parse({ id: 1 }), dictionaries.parse({}));
-  if (fields.some((field) => !Object.hasOwn(shape, field))) {
-    throw new CliError("INVALID_ARGUMENT", "字段必须是列表中的 snake_case 属性");
+  const allowed = Object.keys(shape);
+  const invalid = fields.filter((field) => !Object.hasOwn(shape, field));
+  if (invalid.length > 0) {
+    throw createInvalidFieldsError(invalid, allowed, "列表");
   }
 }
 

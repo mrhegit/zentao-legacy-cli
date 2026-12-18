@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { type FileHandle, open, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,7 +17,11 @@ async function reclaimStaleLock(): Promise<void> {
   // 只有回收者需要串行。取得回收权后重新核对锁文件，避免删掉下一位持有者的锁。
   const claimPath = `${lockPath}.reclaim`;
   let claim: FileHandle | undefined;
-  const owner = JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() });
+  const owner = JSON.stringify({
+    pid: process.pid,
+    token: randomUUID(),
+    created_at: new Date().toISOString(),
+  });
   try {
     if (Date.now() - (await stat(lockPath)).mtimeMs <= staleLockMs) return;
     try {
@@ -59,8 +64,8 @@ async function reclaimStaleLock(): Promise<void> {
 // 保护会话变更和保活进程登记，正常读写请求不持锁。
 export async function withSessionLock<T>(fn: () => Promise<T>, timeoutMs = 15_000): Promise<T> {
   if (lockContext.getStore()) return fn();
-  await ensureRunDirectory();
   const deadline = performance.now() + timeoutMs;
+  await ensureRunDirectory();
   let wait = 50;
   for (;;) {
     let handle: FileHandle;
@@ -77,7 +82,11 @@ export async function withSessionLock<T>(fn: () => Promise<T>, timeoutMs = 15_00
       wait = Math.min(400, wait * 2);
       continue;
     }
-    const owner = JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() });
+    const owner = JSON.stringify({
+      pid: process.pid,
+      token: randomUUID(),
+      created_at: new Date().toISOString(),
+    });
     try {
       await handle.writeFile(owner);
       return await lockContext.run(true, fn);
@@ -129,7 +138,13 @@ export async function readKeepAlive(): Promise<KeepAliveState | null> {
       if (code !== "ESRCH") throw error;
     }
   } else if (Date.now() - state.started_at < 15_000) return state;
-  return { ...state, status: "stopped", pid: null, stop_reason: "process_exited" };
+  const stop_reason =
+    state.status === "starting"
+      ? "start_terminated"
+      : state.status === "stopping"
+        ? "stopped"
+        : "process_exited";
+  return { ...state, status: "stopped", pid: null, stop_reason };
 }
 
 export type AutoReloginCooldown = { allowed: true } | { allowed: false; retry_after_ms: number };

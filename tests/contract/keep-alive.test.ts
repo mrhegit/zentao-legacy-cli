@@ -169,6 +169,43 @@ describe("前台保活诊断", () => {
     await run({ duration: "1m" });
   });
 
+  it("starting 状态遇 ESRCH 返回 start_terminated，stopping 状态遇 ESRCH 返回 stopped", async () => {
+    const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error(), { code: "ESRCH" });
+    });
+    const baseState: KeepAliveState = {
+      generation: "gen-esrch-test",
+      site: "site-hash",
+      issued_at: session.issued_at,
+      pid: 999_999,
+      status: "starting",
+      foreground: false,
+      started_at: Date.now() - 1000,
+      last_activity_at: Date.now() - 1000,
+      last_check_at: null,
+      last_ok_at: null,
+      ticks_ok: 0,
+      ticks_failed: 0,
+      consecutive_errors: 0,
+      stop_reason: null,
+      last_error: null,
+    };
+    await savePrivateJson(keepAlivePath, baseState);
+    expect(await readKeepAlive()).toMatchObject({
+      status: "stopped",
+      pid: null,
+      stop_reason: "start_terminated",
+    });
+
+    await savePrivateJson(keepAlivePath, { ...baseState, status: "stopping" });
+    expect(await readKeepAlive()).toMatchObject({
+      status: "stopped",
+      pid: null,
+      stop_reason: "stopped",
+    });
+    expect(probe).toHaveBeenCalled();
+  });
+
   it("只回收已失效的旧锁，释放时保留其他持有者的新锁", async () => {
     const path = join(runDirectory(), "session.lock");
     const old = new Date(Date.now() - 60_000);
@@ -438,7 +475,7 @@ describe("CLI 后台保活", () => {
 
   it("禁用时查询不启动，显式启动立即检查，停止后业务请求也不能重启", async () => {
     await command("config", "set", "keep_alive", "false");
-    await command("task", "view", "1001");
+    expect(JSON.parse((await runCli(["task", "view", "1001"], true)).stdout).ok).toBe(true);
     expect((await command("auth", "status")).keep_alive).toMatchObject({
       enabled: false,
       running: false,
@@ -467,7 +504,7 @@ describe("CLI 后台保活", () => {
     });
     await command("auth", "keep-alive", "stop");
     await waitForState("stopped");
-    await command("task", "view", "1001");
+    expect(JSON.parse((await runCli(["task", "view", "1001"], true)).stdout).ok).toBe(true);
     expect((await command("auth", "status")).keep_alive).toMatchObject({
       enabled: false,
       running: false,
@@ -521,7 +558,8 @@ describe("CLI 后台保活", () => {
   }, 30_000);
 
   it("连接设置不变时保留进程，切换 TLS 时请求停止，换号后清除旧存储选择", async () => {
-    await command("task", "view", "1001");
+    const started = await runCli(["task", "view", "1001"], true);
+    expect(JSON.parse(started.stdout).ok).toBe(true);
     const original = await waitForState("running");
     await command("config", "set", "allow_insecure_tls", "false");
     expect((await command("auth", "status")).keep_alive.pid).toBe(original.pid);
@@ -543,7 +581,7 @@ describe("CLI 后台保活", () => {
 
   it("工时草稿已读任务和需求，但本地时间参数无效时不启动保活", async () => {
     await expect(
-      command("draft", "effort", "--id", "1001", "--check-story", "--since", "invalid"),
+      runCli(["draft", "effort", "--id", "1001", "--check-story", "--since", "invalid"], true),
     ).rejects.toMatchObject({ code: 2, stdout: expect.stringContaining("--since") });
     expect(server.getLog.map(({ pathname }) => pathname)).toEqual([
       "/task-view-1001.json",
@@ -622,16 +660,23 @@ describe("CLI 后台保活", () => {
   });
 
   it.each(["登录", "并发查询"])(
-    "默认由%s拉起，后续业务仅更新活动时间",
+    "交互终端默认由%s拉起，后续业务仅更新活动时间",
     async (trigger) => {
       await command("task", "view", "1001", "--no-keep-alive");
       expect((await command("auth", "status")).keep_alive.running).toBe(false);
       if (trigger === "登录") {
         await unlink(join(settings, "session.json"));
-        const login = await command("auth", "login", "--account", "demo", "--password-stdin");
+        const loginRes = await runCli(
+          ["auth", "login", "--account", "demo", "--password-stdin"],
+          true,
+        );
+        const login = JSON.parse(loginRes.stdout).data;
         expect(login.session_store).toBe("file");
       } else {
-        await Promise.all([command("task", "view", "1001"), command("bug", "view", "2001")]);
+        await Promise.all([
+          runCli(["task", "view", "1001"], true),
+          runCli(["bug", "view", "2001"], true),
+        ]);
       }
       const first = await waitForState("running");
       await command("task", "view", "1001", "--no-keep-alive");
@@ -668,4 +713,132 @@ describe("CLI 后台保活", () => {
     },
     30_000,
   );
+
+  it("非 TTY 环境无运行中保活时，业务命令不派生新进程", async () => {
+    await command("task", "view", "1001");
+    expect(await readOptionalFile(stateFile)).toBeNull();
+    expect((await command("auth", "status")).keep_alive).toMatchObject({
+      enabled: true,
+      running: false,
+      status: "inactive",
+      pid: null,
+    });
+  }, 15_000);
+
+  it("auth keep-alive start 等待就绪返回 running，后续非 TTY 业务命令可正常续期", async () => {
+    const startRes = await runCli(["auth", "keep-alive", "start"]);
+    const startJson = JSON.parse(startRes.stdout);
+    expect(startJson.ok).toBe(true);
+    expect(startJson.meta.warnings).toEqual([]);
+    expect(startJson.data).toMatchObject({
+      enabled: true,
+      running: true,
+      status: "running",
+      pid: expect.any(Number),
+    });
+    const first = await waitForState("running");
+    expect(first.pid).toBe(startJson.data.pid);
+
+    // 非 TTY 业务命令复用已运行的保活进程并续期 last_activity_at
+    await new Promise((r) => setTimeout(r, 30));
+    await command("task", "view", "1001");
+    const renewed = await waitForState("running");
+    expect(renewed.pid).toBe(first.pid);
+    expect(renewed.generation).toBe(first.generation);
+    expect(renewed.last_activity_at).toBeGreaterThan(first.last_activity_at);
+  }, 20_000);
+
+  it("start_terminated 暂停交互终端自动派生，显式 auth keep-alive start 可恢复启动", async () => {
+    const { createHash } = await import("node:crypto");
+    const site = createHash("sha256")
+      .update(JSON.stringify([server.baseUrl, session.account]))
+      .digest("hex");
+    const terminatedAt = Date.now() - 5_000;
+    await savePrivateJson(stateFile, {
+      generation: "gen-terminated",
+      site,
+      issued_at: session.issued_at,
+      pid: null,
+      status: "stopped",
+      foreground: false,
+      started_at: terminatedAt,
+      last_activity_at: terminatedAt,
+      last_check_at: null,
+      last_ok_at: null,
+      ticks_ok: 0,
+      ticks_failed: 0,
+      consecutive_errors: 0,
+      stop_reason: "start_terminated",
+      last_error: null,
+    });
+
+    // 即便在交互终端执行业务命令，也不应循环派生新进程
+    const viewRes = await runCli(["task", "view", "1001"], true);
+    expect(JSON.parse(viewRes.stdout).ok).toBe(true);
+    const statusText = (await runCli(["auth", "status", "-o", "text"])).stdout;
+    expect(statusText).toContain("启动阶段被环境终止");
+    expect(statusText).toContain("已暂停自动派生");
+    expect((await command("auth", "status")).keep_alive).toMatchObject({
+      running: false,
+      status: "stopped",
+      stop_reason: "start_terminated",
+    });
+
+    // 显式 auth keep-alive start 正常恢复并就绪
+    const started = await command("auth", "keep-alive", "start");
+    expect(started).toMatchObject({
+      running: true,
+      status: "running",
+      stop_reason: null,
+    });
+    await waitForState("running");
+  }, 20_000);
+
+  it("独立 keep-alive-worker.mjs 与分包入口正常执行（缺参返回退出码 2，--version 快速早退一致，传递依赖零 cheerio/commander/protocol-write）", async () => {
+    const distDir = resolve("apps/ztcli/dist");
+    const workerEntry = join(distDir, "keep-alive-worker.mjs");
+
+    // 递归遍历静态 ESM import（不含动态 import()），校验整个传递静态依赖树不含重依赖
+    const visited = new Set<string>();
+    const queue = [workerEntry];
+    const staticImportRe = /(?:^|\n)\s*import\s+(?:[\s\S]*?\s+from\s+)?["'](\.\/[^"']+\.mjs)["']/g;
+    while (queue.length > 0) {
+      const current = queue.shift() as string;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const source = await readFile(current, "utf8");
+      expect(source, `静态传递依赖 ${current} 不应包含 CommanderError`).not.toContain(
+        "CommanderError",
+      );
+      expect(source, `静态传递依赖 ${current} 不应包含 executeWrite`).not.toContain("executeWrite");
+      expect(source, `静态传递依赖 ${current} 不应包含 cheerio`).not.toMatch(
+        /\b(?:cheerio|htmlparser2)\b/i,
+      );
+      for (const match of source.matchAll(staticImportRe)) {
+        const nextFile = resolve(distDir, match[1]);
+        if (!visited.has(nextFile)) queue.push(nextFile);
+      }
+    }
+    expect(visited.size).toBeGreaterThan(0);
+
+    // 独立 worker 入口缺参时返回退出码 2 与标准 JSON 错误信封
+    await expect(
+      promisify(execFile)(process.execPath, [workerEntry], {
+        cwd: dir,
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+      }),
+    ).rejects.toMatchObject({
+      code: 2,
+      stdout: expect.stringContaining('"code":"INVALID_ARGUMENT"'),
+    });
+
+    // --version 与 -V 快速早退输出与 package.json 一致
+    const pkg = JSON.parse(await readFile(resolve("apps/ztcli/package.json"), "utf8")) as {
+      version: string;
+    };
+    for (const flag of ["--version", "-V"]) {
+      const res = await runCli([flag]);
+      expect(res.stdout.trim()).toBe(pkg.version);
+    }
+  });
 });

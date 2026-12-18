@@ -29,6 +29,11 @@ export function canAutoRelogin(config: Config): boolean {
   return config.allow_auto_relogin && config.session_store !== "file";
 }
 
+// 在 JSON / raw-json 模式或非 TTY 环境下静默自动重登成功提示（结果已写入 meta.session_refreshed）。
+export function shouldQuietAutoReloginSuccess(format: string): boolean {
+  return format === "json" || format === "raw-json" || !process.stderr.isTTY;
+}
+
 export async function clearLoginCredential(
   config: Config,
 ): Promise<{ cleared: boolean; config: Config; warning: string }> {
@@ -55,6 +60,7 @@ export async function clearLoginCredential(
 async function tryAutoRefreshSession(
   config: Config,
   failedSid: string | null,
+  options?: { quietSuccess?: boolean },
 ): Promise<{ sid: string; refreshed: boolean }> {
   return withSessionLock(async () => {
     const current = await loadConfigOptional();
@@ -99,7 +105,9 @@ async function tryAutoRefreshSession(
         );
       }
       await recordAutoRelogin();
-      process.stderr.write("已使用系统凭据库中的密码自动重新登录。\n");
+      if (!options?.quietSuccess) {
+        process.stderr.write("已使用系统凭据库中的密码自动重新登录。\n");
+      }
       return { sid, refreshed: true };
     } catch (error) {
       if (error instanceof CliError && error.code === "AUTH_REQUIRED") {
@@ -128,6 +136,7 @@ async function tryAutoRefreshSession(
 export async function createReader(
   config: Config,
   allowRefresh: boolean,
+  options?: { quietSuccess?: boolean },
 ): Promise<{
   reader: Reader;
   account: string | null;
@@ -141,7 +150,7 @@ export async function createReader(
       config,
       session.sid,
       canRefresh
-        ? { onSessionExpired: (failedSid) => tryAutoRefreshSession(config, failedSid) }
+        ? { onSessionExpired: (failedSid) => tryAutoRefreshSession(config, failedSid, options) }
         : undefined,
     );
     return {
@@ -152,7 +161,7 @@ export async function createReader(
     };
   }
   if (canRefresh && (await hasCredential(config))) {
-    const refreshed = await tryAutoRefreshSession(config, null);
+    const refreshed = await tryAutoRefreshSession(config, null, options);
     const reader = new Reader(config, refreshed.sid, { alreadyRefreshed: true });
     return {
       reader,

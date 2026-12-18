@@ -125,7 +125,24 @@ export async function savePrivateJson(path: string, data: unknown): Promise<void
   const temp = `${path}.${randomUUID()}.tmp`;
   await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   try {
-    await rename(temp, path);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temp, path);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // Windows 下并发读取目标文件时 rename 可能短暂返回 EPERM/EBUSY/EACCES，有限退避重试。
+        if (
+          process.platform === "win32" &&
+          attempt < 5 &&
+          (code === "EPERM" || code === "EBUSY" || code === "EACCES")
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
+          continue;
+        }
+        throw error;
+      }
+    }
   } catch (error) {
     await unlink(temp).catch(() => {});
     throw error;

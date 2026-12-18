@@ -22,7 +22,6 @@ import {
   resolveEntityId,
   resolveFreeText,
 } from "../parse.js";
-import { extractBatchTaskItems, loadOptionalSpec, pickSpecField, pickSpecString } from "../spec.js";
 import type { WriteRunner } from "../types.js";
 
 const TASK_EDIT_KNOWN_SPEC_KEYS = new Set([
@@ -287,6 +286,7 @@ export function registerTaskWriteCommands(taskGroup: Command, runWrite: WriteRun
       .option("--from-draft <path>", "从 ztcli draft 生成的草稿文件读取任务规格"),
     "task create",
     async ({ opts }) => {
+      const { loadOptionalSpec, pickSpecField, pickSpecString } = await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "task");
       const specFields = spec?.fields;
       const repoCfg = repoConfig();
@@ -407,6 +407,7 @@ export function registerTaskWriteCommands(taskGroup: Command, runWrite: WriteRun
       .option("--from-draft <path>", "从 ztcli draft subtasks 生成的草稿文件读取"),
     "task split",
     async ({ args, opts }) => {
+      const { extractBatchTaskItems, loadOptionalSpec, pickSpecField } = await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "subtasks");
       if (!spec) {
         throw new CliError(
@@ -486,6 +487,7 @@ export function registerTaskWriteCommands(taskGroup: Command, runWrite: WriteRun
       .option("--spec-stdin", "从标准输入读取编辑字段"),
     "task edit",
     async ({ meta, args, opts }) => {
+      const { loadOptionalSpec, pickSpecField, pickSpecString } = await import("../spec.js");
       const spec = await loadOptionalSpec(opts, "task");
       const specFields = spec?.fields;
       const rawBodyFormat =
